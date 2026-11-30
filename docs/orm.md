@@ -272,7 +272,16 @@ for user in users:
 
 ```python
 user = await User.objects().filter(status="active").first()
+# SELECT * FROM users WHERE status = $_f0 ORDER BY id LIMIT 1;
+
+newest = await User.objects().filter(status="active").order_by("-created_at").first()
 ```
+
+Without `order_by()`, `first()` orders by `id` (as Django orders by the primary key): SurrealDB 4.x returns rows in no
+particular order without `ORDER BY`, and a filter on an indexed field returns them in index order. An `order_by()`
+keeps its own order, and a `similar_to()` query its distance order. `RelationManager.first()` and
+`RelationQuerySet.first()` are not ordered: they return the first record the server sends; sort `await ….all()`
+when the order matters. See [Upgrading to SurrealDB 4](upgrading-to-surrealdb-4.md).
 
 ### Execute Query
 
@@ -408,16 +417,19 @@ users = await User.objects().order_by("created_at", OrderBy.DESC).exec()
 ### Limit
 
 ```python
-# Get first 10 users
-users = await User.objects().limit(10).exec()
+# Get first 10 users, by id
+users = await User.objects().order_by("id").limit(10).exec()
 ```
 
 ### Offset
 
 ```python
 # Skip first 20, get next 10 (pagination)
-users = await User.objects().offset(20).limit(10).exec()
+users = await User.objects().order_by("id").offset(20).limit(10).exec()
 ```
+
+Without `order_by()`, SurrealDB 4.x returns rows in no particular order, so `limit()` and `offset()` alone do not
+give stable pages: order explicitly when you page.
 
 ### Chaining
 
@@ -503,7 +515,8 @@ The value of the lookup is a `Q`, evaluated **per element** of the array. Its ke
 | `F__none=Q(...)` | no element matches, so an empty array and a missing or non-array field match (`NOT any`) | `NOT (type::is_array(F) AND F[WHERE C])` |
 
 The `type::is_array()` guard makes a field that is not an array (o4's object `items`, its string `tags`) behave the
-same on SurrealDB 3.2.x and 3.3.x: it never matches `__any` or `__all`.
+same on every server line (SurrealDB 3.2.x filtered such a value as a one-element array): it never matches `__any` or
+`__all`.
 
 ```python
 from surreal_orm import Q
@@ -573,7 +586,7 @@ Rules:
 | `FieldPath("a.b")` | `a.b` | a field, or a dotted path through objects |
 | `.field("c")` | `P.c` | a field of the current value; on an array, the list of each element's `c` |
 | `.where(*q, **lookups)` | `P.?[WHERE C]` | the elements of the current value matching every condition; keys relative to the element, `this` the element |
-| `.first()` / `.last()` / `.at(n)` | `P[0]` / `P[$]` / `P[n]` | one element; `None` out of range; `n >= 0` (there is no negative index) |
+| `.first()` / `.last()` / `.at(n)` | `P[0]` / `P[$]` / `P[n]` | one element; `None` out of range and on a value that is not an array (SurrealDB 4.x; 3.x returned the value itself for `[$]`); `n >= 0` (there is no negative index) |
 | `.pick("a", k="x.y", m=FieldPath("z"))` | `P.{a, k: x.y, m: z}` | destructuring: positional names, then `key=` a dotted path or a `FieldPath` read from the object; on an array, applied to each element; on a record link, to the linked record |
 
 ```python
@@ -652,10 +665,10 @@ above; a record link to a missing record gives `None` too. With the records abov
 is `None` for o2 (no address) and for o3, o4 and o5, and `FieldPath("buyer").pick("name", "tier")` is `None` for every order but o1. The ORM
 writes `.?` before each `[WHERE …]` of a path, the one place where the server needs it.
 
-**Limit:** a `where()` reached on a value that exists but is **not an array** (o4's object `items`) gives `None` on
-SurrealDB 3.3.x and a filtered one-element array on 3.2.x: `FieldPath("items").where(qty__gt=1).pick("sku",
-total="price")` is `None` for o4 on 3.3.x, `[{"sku": "z", "total": None}]` on 3.2.x. Filtering a field that is not
-an array is a schema mismatch, not a supported case.
+**Limit:** a `where()` or an index reached on a value that exists but is **not an array** (o4's object `items`)
+gives `None` on SurrealDB 4.x: `FieldPath("items").where(qty__gt=1).pick("sku", total="price")`,
+`FieldPath("items").last().field("sku")` and `FieldPath("items").at(1).field("sku")` are all `None` for o4. Filtering
+or indexing a field that is not an array is a schema mismatch, not a supported case.
 
 #### Filtering Inside Each Element
 

@@ -38,6 +38,13 @@ servers) refuses it because no global bucket is configured.
 SurrealDB 4.x reports an ``etag`` in every ``file::head()`` / ``file::list()``
 entry; ``FileInfo`` carries it. File storage needs no server flag on 4.x.
 
+The upgrade guide's SurrealQL (#589)
+------------------------------------
+Every ``surql`` block of ``docs/upgrading-to-surrealdb-4.md`` runs on the pin,
+each in a fresh database of its own: every statement succeeds, except those the
+guide marks ``-- refused: <text>`` (an error containing that text), and a
+``-- returns: <value>`` statement returns that value.
+
 The unit half is ``tests/test_v040_unit.py``.
 """
 
@@ -69,6 +76,7 @@ from src.surreal_orm.migrations.operations import (
 from src.surreal_orm.migrations.state import SchemaState
 from surreal_sdk.files import FileInfo, FileRef
 from tests.conftest import SURREALDB_NAMESPACE, SURREALDB_PASS, SURREALDB_URL, SURREALDB_USER
+from tests.upgrade_guide import GUIDE, parse_block, surql_blocks
 
 SURREALDB_DATABASE = "test_v040"
 
@@ -456,3 +464,45 @@ async def test_file_head_and_file_list_carry_the_etag() -> None:
         assert listed[0] == head
     finally:
         await _ok(f"REMOVE BUCKET IF EXISTS {ETAG_BUCKET};")
+
+
+# --------------------------------------------------------------------------- #
+# The upgrade guide's SurrealQL (#589)
+# --------------------------------------------------------------------------- #
+
+#: Read at collection; the unit half fails when the guide or its blocks are missing.
+GUIDE_BLOCKS = surql_blocks() if GUIDE.exists() else []
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("index", range(len(GUIDE_BLOCKS)), ids=[f"block-{i}" for i in range(len(GUIDE_BLOCKS))])
+async def test_every_upgrade_guide_snippet_runs_as_documented(index: int) -> None:
+    """Each block in a fresh database: refusals and returned values as the guide states them."""
+    statements = parse_block(GUIDE_BLOCKS[index])
+    database = f"v40_guide_{index}"
+    manager = surreal_orm.SurrealDBConnectionManager
+    await _ok(f"REMOVE DATABASE IF EXISTS {database};")
+    manager.add_connection(
+        database,
+        url=SURREALDB_URL,
+        user=SURREALDB_USER,
+        password=SURREALDB_PASS,
+        namespace=SURREALDB_NAMESPACE,
+        database=database,
+    )
+    try:
+        async with manager.using(database):
+            response = await _query("\n".join(s.sql for s in statements))
+    finally:
+        await manager.remove_connection(database)
+        await _ok(f"REMOVE DATABASE IF EXISTS {database};")
+
+    assert len(response.results) == len(statements)
+    for statement, result in zip(statements, response.results, strict=True):
+        failed = result.status.value == "ERR"
+        if statement.refused is not None:
+            assert failed and statement.refused in str(result.result), (statement.sql, result.result)
+            continue
+        assert not failed, (statement.sql, result.result)
+        if statement.checks_value:
+            assert result.result == statement.returns, (statement.sql, result.result)

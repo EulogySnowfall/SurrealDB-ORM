@@ -447,12 +447,20 @@ def _render_element_types(table: str, name: str, field_type: str, *, flexible: b
     Align the element sub-fields SurrealDB derives for an array or set column.
 
     ``DEFINE FIELD tags ON t TYPE array<string>`` also defines ``tags.*`` as
-    ``string`` (and ``n.*.*`` for ``array<array<…>>``); a redefinition
-    re-derives them. ``ALTER FIELD tags ON t TYPE array<int>`` does not: it
-    leaves ``tags.*`` at ``string`` and the column then refuses every
-    non-empty value. Each element level SurrealDB derives itself for the new
-    type is therefore aligned the way the redefinition did it, and nothing
-    more: its TYPE, plus FLEXIBLE on a level whose type contains an object
+    ``string`` (and ``n.*.*`` for ``array<array<…>>``). On SurrealDB 4.x,
+    ``ALTER FIELD tags ON t TYPE array<int>`` re-derives ``tags.*`` as ``int``
+    and keeps its PERMISSIONS; the server derives nothing under a union
+    (``array<int> | object`` has no ``.*``); and a new type that derives no
+    element (``array<any>``, an untyped ``array``, ``any``) removes the
+    element, a hand-defined one included. SurrealDB 3.x left ``tags.*`` at
+    ``string`` on an ``ALTER``, and the column then refused every non-empty
+    value: that is what these statements were written for. On 4.x each of
+    them sets what the server already derived, and ``IF EXISTS`` skips a level
+    it did not derive (a union), so they are harmless and still needed for
+    FLEXIBLE (below).
+
+    Each element level the new type implies is aligned: its TYPE, plus
+    FLEXIBLE on a level whose type contains an object
     (:func:`_contains_object`) when the column is FLEXIBLE, or ``DROP
     FLEXIBLE`` on a level whose type contains none. Those are the only two
     modelled clauses a redefinition carried down to the elements. The field
@@ -464,38 +472,37 @@ def _render_element_types(table: str, name: str, field_type: str, *, flexible: b
 
     FLEXIBLE is never removed from an object element level: a non-FLEXIBLE
     redefinition left ``items.*`` FLEXIBLE too, and a FLEXIBLE set there by
-    hand must survive. Known limitation, the same as with the redefinition:
-    removing FLEXIBLE from an array column leaves its object element levels
-    FLEXIBLE. A ``RawSQL`` operation with
-    ``ALTER FIELD items.* ON <table> DROP FLEXIBLE;`` removes it.
+    hand must survive. Known limitation, on 4.x as well: removing FLEXIBLE
+    from an array column leaves its object element levels FLEXIBLE. A
+    ``RawSQL`` operation with ``ALTER FIELD items.* ON <table> DROP
+    FLEXIBLE;`` removes it.
 
     A level whose type contains no object always gets ``DROP FLEXIBLE``.
-    FLEXIBLE does nothing there, yet the server derives it (``int FLEXIBLE``
-    for the inner level of a FLEXIBLE ``array<array<int> | object>``, ``any
-    FLEXIBLE`` under ``array<any> | object``) and keeps it when a FLEXIBLE
-    ``array<object>`` is retyped to ``array<string>``. On such a level a
-    ``TYPE`` without ``DROP FLEXIBLE`` is refused (``FLEXIBLE can only be
-    used with types containing object``): the rollback of ``array<string>`` →
-    FLEXIBLE ``array<object>`` failed halfway and left the column refusing
-    every non-empty list. ``DROP FLEXIBLE`` is accepted on a level without
-    FLEXIBLE as well, and writing FLEXIBLE on such a type is a parse error,
-    so no hand-set clause can be lost.
+    FLEXIBLE does nothing there, yet SurrealDB 4.x keeps it on ``items.*``
+    when a FLEXIBLE ``array<object>`` is retyped to ``array<string>`` (3.x
+    also derived it under a union: ``int FLEXIBLE`` for the inner level of a
+    FLEXIBLE ``array<array<int> | object>``). On such a level a ``TYPE``
+    without ``DROP FLEXIBLE`` is refused (``FLEXIBLE can only be used with
+    types containing object``): the rollback of ``array<string>`` → FLEXIBLE
+    ``array<object>`` failed halfway and left the column refusing every
+    non-empty list. ``DROP FLEXIBLE`` is accepted on a level without FLEXIBLE
+    as well, and writing FLEXIBLE on such a type is a parse error, so no
+    hand-set clause can be lost.
 
     A typed element is always derived. An ``any`` element — ``array<any>``, an
-    untyped ``array`` or ``set`` — only under an optional column or a union, a
-    union anywhere on the path above that level (:func:`_is_union`):
-    ``option<array<any>>`` derives ``tags.*`` as ``any``, and widening
-    ``option<array<int>>`` to it has to widen ``tags.*`` too. Under a
-    non-optional ``array``/``array<any>`` the server derives nothing, so a
-    ``tags.*`` defined there by hand is left as it is, and the walk stops.
-    It also stops after an ``any`` level, ``any`` having no element of its
-    own.
+    untyped ``array`` or ``set`` — only under an optional column (and, on
+    3.x, under a union anywhere on the path above that level,
+    :func:`_is_union`): ``option<array<any>>`` derives ``tags.*`` as ``any``,
+    and widening ``option<array<int>>`` to it has to widen ``tags.*`` too.
+    Under a non-optional ``array``/``array<any>`` the server derives nothing,
+    so a ``tags.*`` defined there by hand afterwards is left as it is, and the
+    walk stops. It also stops after an ``any`` level, ``any`` having no
+    element of its own.
 
-    Known limitation, the same as with the redefinition: a non-optional
-    column taken from ``array<T>`` to ``array<any>``, to ``array`` or to
-    ``any`` keeps ``tags.*`` at ``T``. A ``RawSQL`` operation with
-    ``ALTER FIELD tags.* ON <table> TYPE any;`` or
-    ``REMOVE FIELD tags.* ON <table>;`` lifts it.
+    Known limitation: a ``tags.*`` defined by hand (an ``ASSERT`` on each
+    element, say) is removed by SurrealDB 4.x when the column is retyped to a
+    type that derives no element; re-define it in a ``RawSQL`` operation after
+    the change. (SurrealDB 3.x kept the old ``tags.*`` at ``T`` instead.)
 
     ``IF EXISTS`` because whether the server derived a level depends on the
     previous definition — none for a column that was not an array before —

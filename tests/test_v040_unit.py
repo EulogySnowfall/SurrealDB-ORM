@@ -46,12 +46,28 @@ entry. ``FileInfo.from_result()`` keeps it when it is a string (quotes
 included), else ``None``; it takes no part in equality or hashing, so a
 ``FileInfo`` built by hand still equals the server's.
 
+Upgrade guide and docs (#589, #585)
+-----------------------------------
+``docs/upgrading-to-surrealdb-4.md`` covers every item of the upgrade (which
+ORM line, the order of the upgrade with the server-side claims cited from
+SurrealDB's own 4.0 guide, the behaviour changes, compatibility level 4 and the
+two ways through a populated SCHEMALESS → SCHEMAFULL switch, the known
+limitations) and is linked from the README documentation table. Its ``surql``
+blocks hold one statement per line (``tests/upgrade_guide.py``), so the
+integration half can run each of them on the pin. ``docs/orm.md``,
+``docs/migrations.md``, ``docs/sdk.md`` and the ``FieldPath`` /
+``_render_element_types()`` docstrings state the 4.x behaviour.
+
 The live-server half is ``tests/test_v040_integration.py``.
 """
 
+import ast
 import copy
 import dataclasses
+import inspect
 import pickle
+import re
+import textwrap
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -60,7 +76,7 @@ from typing import Any
 
 import pytest
 
-from src.surreal_orm import BaseSurrealModel, Count, SurrealConfigDict
+from src.surreal_orm import BaseSurrealModel, Count, FieldPath, SurrealConfigDict
 from src.surreal_orm.connection_manager import SurrealDBConnectionManager
 from src.surreal_orm.migrations.constants import MIGRATIONS_TABLE
 from src.surreal_orm.migrations.db_introspector import DatabaseIntrospector
@@ -81,10 +97,12 @@ from src.surreal_orm.migrations.operations import (
     DataMigration,
     DefineBucket,
     Operation,
+    _render_element_types,
 )
 from src.surreal_orm.migrations.state import BucketState, SchemaState, normalize_bucket_backend
 from src.surreal_sdk.files import FileInfo, FileRef
 from src.surreal_sdk.types import QueryResponse, QueryResult, ResponseStatus
+from tests.upgrade_guide import GUIDE, guide_text, parse_block, surql_blocks
 
 # --------------------------------------------------------------------------- #
 # Helpers
@@ -925,3 +943,207 @@ class TestFileInfoEtag:
         with pytest.raises(dataclasses.FrozenInstanceError):
             info.etag = '"6b"'  # type: ignore[misc]
         assert not hasattr(info, "__dict__")
+
+
+# --------------------------------------------------------------------------- #
+# Upgrade guide and docs (#589, #585)
+# --------------------------------------------------------------------------- #
+
+REPO = GUIDE.parent.parent
+OFFICIAL_UPGRADE_GUIDE = "https://surrealdb.com/docs/operate/upgrading/3x-to-4x"
+
+#: The §13 items of the upgrade, each with the phrases the guide must hold for it.
+GUIDE_ITEMS: dict[str, tuple[str, ...]] = {
+    "1-which-line": ("0.40", "`v3` branch", "0.39.x", "SurrealDB-ORM-lite", "floor"),
+    "2-order": (
+        "0.38.5",
+        "SURREAL_EXPERIMENTAL_UPGRADE_FROM_3X",
+        "SurrealKV",
+        "SurrealML",
+        "DEFINE MODEL",
+        "--allow-experimental=files",
+        OFFICIAL_UPGRADE_GUIDE,
+    ),
+    "3-behaviour": (
+        "ORDER BY id",
+        "order_by()",
+        "CreateIndex",
+        "one index kind",
+        "show_sql()",
+        "rollback()",
+        "BACKEND 'global://'",
+        "SURREAL_GLOBAL_BUCKET",
+        "[$]",
+        "BM25",
+        "grant_bearer_key()",
+        "tags.*",
+    ),
+    "4-compatibility": (
+        "ALTER DATABASE COMPATIBILITY 4",
+        "INFO FOR DB",
+        "SchemaChangeRefusedError",
+        "SchemaState.compatibility",
+        "define_table()",
+        "MIGRATE EXISTING ROWS",
+        "array::map",
+        "FALLBACK",
+        "RawSQL",
+        "0.41.0",
+        "SCHEMALESS",
+        "no such field exists",
+        "verification",
+        "undeclared",
+        "TYPE RELATION",
+    ),
+    "5-limitations": (
+        "RelationManager.first()",
+        "RelationQuerySet.first()",
+        "INFO FOR TABLE",
+        "Define `meta` first",
+        "limit()",
+        "offset()",
+    ),
+}
+
+
+class TestUpgradeGuide:
+    """AC 10: the guide exists, is linked from the README, and covers every §13 item."""
+
+    def test_linked_from_the_readme_documentation_table(self) -> None:
+        readme = (REPO / "README.md").read_text(encoding="utf-8")
+        table = readme.split("\n## Documentation\n", 1)[1].split("\n## ", 1)[0]
+        assert "| [Upgrading to SurrealDB 4](docs/upgrading-to-surrealdb-4.md)" in table
+
+    @pytest.mark.parametrize("item", sorted(GUIDE_ITEMS))
+    def test_covers_the_item(self, item: str) -> None:
+        text = guide_text()
+        missing = [phrase for phrase in GUIDE_ITEMS[item] if phrase not in text]
+        assert missing == []
+
+    def test_server_upgrade_claims_cite_surrealdb(self) -> None:
+        # The three claims an in-memory server cannot check sit next to the link to SurrealDB's guide.
+        text = guide_text()
+        section = text.split("## Upgrade order", 1)[1].split("\n## ", 1)[0]
+        for claim in ("SURREAL_EXPERIMENTAL_UPGRADE_FROM_3X", "SurrealKV", "SurrealML"):
+            assert claim in section, claim
+        assert OFFICIAL_UPGRADE_GUIDE in section
+
+    def test_every_python_snippet_parses(self) -> None:
+        blocks = re.findall(r"^[ ]*```python\n(.*?)^[ ]*```", guide_text(), flags=re.DOTALL | re.MULTILINE)
+        assert len(blocks) >= 4
+        for block in blocks:
+            ast.parse(textwrap.dedent(block))
+
+    def test_every_surql_block_is_one_statement_per_line(self) -> None:
+        blocks = surql_blocks()
+        assert len(blocks) >= 6
+        statements = [statement for block in blocks for statement in parse_block(block)]
+        assert any(s.refused for s in statements)
+        assert any(s.checks_value for s in statements)
+
+    def test_no_experimental_flag_in_a_server_command(self) -> None:
+        for line in guide_text().splitlines():
+            if "surreal start" in line or "surreal db start" in line:
+                assert "--allow-experimental" not in line, line
+
+
+class TestUpgradeGuideFormat:
+    """``tests/upgrade_guide.py`` reads the annotations the integration test checks."""
+
+    def test_annotations(self) -> None:
+        statements = parse_block(
+            "-- a comment line\n"
+            "\n"
+            "DEFINE TABLE t;\n"
+            "ALTER FIELD a ON t TYPE int;  -- refused: does not accept NONE\n"
+            "RETURN {a: 1}[$];  -- returns: NONE (3.x: { a: 1 })\n"
+            "RETURN [1, 2][$];  -- returns: 2\n"
+            "INFO FOR DB;  -- prose about the answer\n"
+        )
+        assert [s.sql for s in statements] == [
+            "DEFINE TABLE t;",
+            "ALTER FIELD a ON t TYPE int;",
+            "RETURN {a: 1}[$];",
+            "RETURN [1, 2][$];",
+            "INFO FOR DB;",
+        ]
+        assert [s.refused for s in statements] == [None, "does not accept NONE", None, None, None]
+        assert [s.checks_value for s in statements] == [False, False, True, True, False]
+        assert (statements[2].returns, statements[3].returns) == (None, 2)
+
+    @pytest.mark.parametrize("line", ["DEFINE TABLE t", "DEFINE TABLE t; DEFINE TABLE u;"])
+    def test_one_statement_per_line(self, line: str) -> None:
+        with pytest.raises(ValueError, match="one statement per line"):
+            parse_block(line + "\n")
+
+
+def _doc(name: str) -> str:
+    return (REPO / "docs" / name).read_text(encoding="utf-8")
+
+
+class TestDocsState4x:
+    """§12: the guides say what SurrealDB 4.x changes for their topic."""
+
+    @pytest.mark.parametrize(
+        ("doc", "phrases"),
+        [
+            (
+                "orm.md",
+                (
+                    "ORDER BY id LIMIT 1",
+                    "RelationManager.first()",
+                    "on a value that is not an array",
+                    "Without `order_by()`, SurrealDB 4.x",
+                    "upgrading-to-surrealdb-4.md",
+                ),
+            ),
+            (
+                "migrations.md",
+                (
+                    "SchemaChangeRefusedError",
+                    "compatibility level 4",
+                    "SchemaState.compatibility",
+                    "One index kind per `CreateIndex`",
+                    "MIGRATE EXISTING ROWS",
+                    "TYPE RELATION",
+                    "BACKEND 'global://'",
+                    "upgrading-to-surrealdb-4.md",
+                ),
+            ),
+            (
+                "sdk.md",
+                ("FileInfo.etag", "FilesNotEnabledError", "422 on SurrealDB 4.x", "--allow-experimental=files"),
+            ),
+        ],
+    )
+    def test_doc_mentions(self, doc: str, phrases: tuple[str, ...]) -> None:
+        text = _doc(doc)
+        assert [p for p in phrases if p not in text] == []
+
+    def test_migrations_md_drops_the_3x_element_rule(self) -> None:
+        # 3.x: ALTER FIELD on the column did not update tags.*; 4.x re-derives it.
+        assert "which `ALTER FIELD`\non the column does not update" not in _doc("migrations.md")
+
+    def test_sdk_md_drops_the_3x_import_status(self) -> None:
+        assert "(422 on 3.3, 200 on 3.2)" not in _doc("sdk.md")
+
+
+class TestDocstrings4x:
+    """§3.7: ``FieldPath`` index steps and ``_render_element_types()`` describe SurrealDB 4.x."""
+
+    @pytest.mark.parametrize("method", [FieldPath.last, FieldPath.at])
+    def test_index_step_on_a_non_array(self, method: Any) -> None:
+        doc = " ".join((inspect.getdoc(method) or "").split())
+        assert "On a value that is not an array, SurrealDB 4.x returns NONE." in doc
+
+    def test_render_element_types_describes_4x(self) -> None:
+        doc = " ".join((inspect.getdoc(_render_element_types) or "").split())
+        for phrase in (
+            "SurrealDB 4.x",
+            "re-derives",
+            "keeps its PERMISSIONS",
+            "nothing under a union",
+            "removes the element",
+        ):
+            assert phrase in doc, phrase
+        assert "does not: it leaves ``tags.*`` at ``string``" not in (_render_element_types.__doc__ or "")
