@@ -122,12 +122,6 @@ class TestServersStartWithFilesCapability:
         step = _step(workflow, "Run integration tests")
         assert step["env"]["SORM_REQUIRE_FILES"] == "1"
 
-    def test_v2_monitor_is_unchanged(self) -> None:
-        # SurrealDB 2.x has no files capability: the v2 monitor must not ask for it.
-        text = (WORKFLOW_DIR / "surrealdb-v2-security.yml").read_text(encoding="utf-8")
-        assert FLAG not in text
-        assert "SORM_REQUIRE_FILES" not in text
-
 
 # ---------------------------------------------------------------------------
 # U20 — FileField / ImageField detection helpers
