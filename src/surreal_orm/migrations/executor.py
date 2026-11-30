@@ -10,8 +10,9 @@ This module handles:
 
 import importlib.util
 import logging
+import re
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from ..connection_manager import SurrealDBConnectionManager
 from .constants import MIGRATIONS_TABLE
@@ -30,7 +31,169 @@ class MigrationStatementError(RuntimeError):
     """A statement inside a migration was rejected by SurrealDB."""
 
 
-def _check_statements(response: Any, sql: str, context: str) -> None:
+#: The compatibility-level-4 refusal of a field change (SurrealDB 4.0.0 / 4.0.1):
+#: ``Cannot change field <idiom> of table `<raw name>`: the table is SCHEMAFULL in a
+#: database at compatibility level 4 and has rows, and <reason>``. The field is
+#: the idiom as SurrealQL writes it (escaped parts keep their backticks) inside
+#: one more pair of backticks; the table is the raw name in one pair. Both
+#: groups stop at the first fixed separator: an escaped backtick inside the
+#: field is preceded by a backslash, so it never forms `` ` of table ` ``.
+_LEVEL_REFUSAL_RE = re.compile(
+    r"Cannot change field `(?P<field>.+?)` of table `(?P<table>.+?)`: the table is SCHEMAFULL in a database "
+    r"at compatibility level (?P<level>\d+) and has rows, and (?P<rest>.*)\Z",
+    re.DOTALL,
+)
+_LEVEL_REFUSAL_PREFIX = "Cannot change field `"
+# One part of a field idiom as the server writes it: backtick-delimited (backslash escapes) or plain.
+_IDIOM_PART_RE = re.compile(r"`(?:[^`\\]|\\.)*`|[^.`]+", re.DOTALL)
+_IDIOM_ESCAPE_RE = re.compile(r"\\(.)", re.DOTALL)
+
+_NARROWING_REST = "the new definition does not accept every value"
+_REQUIRES_VALUE_REST = "the field's TYPE does not accept NONE"
+
+_WHY: dict[str, str] = {
+    "narrowing": (
+        "The new definition does not accept every value the old one did; the server compares the two definitions "
+        "and does not read the stored values, so this is refused even when every row would fit. "
+    ),
+    "requires_value": (
+        "The field's type does not accept NONE; the server refuses this on a populated table without reading the "
+        "stored values (even when every row already holds a valid value), and a DEFAULT does not change that. "
+    ),
+    "other": "",
+}
+_MIGRATION_REMEDY = (
+    "Add MIGRATE EXISTING ROWS to the field definition (a RawSQL operation until MigrateExistingRows ships in "
+    "0.41.0), or apply the change to an empty table."
+)
+_DEFINE_TABLE_REMEDY = (
+    "define_table() cannot add MIGRATE EXISTING ROWS: apply this change through a migration with a RawSQL "
+    "operation that adds it to the field definition, or apply it to an empty table."
+)
+
+_RefusalReason = Literal["narrowing", "requires_value", "other"]
+
+
+class SchemaChangeRefusedError(MigrationStatementError):
+    """SurrealDB refused to change a field of a populated SCHEMAFULL table (compatibility level 4).
+
+    The server decides from the old and new definitions alone, without reading
+    the stored values: a change is refused even when every row would fit.
+
+    Attributes:
+        table: The table named by the server (its raw name).
+        field: The field named by the server, read back from SurrealQL: each
+            escaped part unescaped, parts joined with "." (``"a-b"``,
+            ``"meta.k"``, ``"tags.*"``). A field whose own name contains a dot
+            reads like a nested path; ``server_message`` keeps the exact text.
+        level: The database's compatibility level, as the server reports it.
+        reason: "narrowing" (the new definition does not accept every value
+            the old one did), "requires_value" (the new type does not accept
+            NONE) or "other".
+        server_message: The server's text, unchanged.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        table: str,
+        field: str,
+        level: int,
+        reason: _RefusalReason,
+        server_message: str,
+    ) -> None:
+        super().__init__(message)
+        self.table = table
+        self.field = field
+        self.level = level
+        self.reason: _RefusalReason = reason
+        self.server_message = server_message
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        # The keyword-only constructor cannot be rebuilt by BaseException's
+        # default reduction (``type(e)(*e.args)`` raises TypeError), so pickle,
+        # copy.copy and copy.deepcopy go through a module-level rebuilder.
+        return (
+            _rebuild_schema_change_refused,
+            (self.args[0], self.table, self.field, self.level, self.reason, self.server_message),
+        )
+
+
+def _rebuild_schema_change_refused(
+    message: str, table: str, field: str, level: int, reason: str, server_message: str
+) -> SchemaChangeRefusedError:
+    """Rebuild a pickled or copied :class:`SchemaChangeRefusedError`."""
+    return SchemaChangeRefusedError(
+        message,
+        table=table,
+        field=field,
+        level=level,
+        reason=cast(_RefusalReason, reason),
+        server_message=server_message,
+    )
+
+
+def _read_server_field(display: str) -> str:
+    r"""Read a field idiom back from the way SurrealQL writes it.
+
+    Each part is either plain (``meta``, ``*``) or backtick-delimited with
+    backslash escapes (```a-b```, ```c\`d```); parts are separated by exactly
+    one ``.``. Returns the unescaped parts joined with ``"."``, or ``display``
+    unchanged when it is not such an idiom (never raises).
+    """
+    parts: list[str] = []
+    pos = 0
+    while True:
+        match = _IDIOM_PART_RE.match(display, pos)
+        if match is None:
+            return display
+        part = match.group(0)
+        if part.startswith("`"):
+            # A callable replacement: the name is text, never a template.
+            part = _IDIOM_ESCAPE_RE.sub(lambda m: m.group(1), part[1:-1])
+        parts.append(part)
+        pos = match.end()
+        if pos == len(display):
+            return ".".join(parts)
+        if display[pos] != ".":
+            return display
+        pos += 1
+
+
+def _level_refusal(text: str, sql: str, context: str, in_migration: bool, others: list[str]) -> SchemaChangeRefusedError | None:
+    """The named error for a compatibility-level refusal, or ``None`` when ``text`` is another error."""
+    if not text.startswith(_LEVEL_REFUSAL_PREFIX):
+        return None
+    match = _LEVEL_REFUSAL_RE.match(text)
+    if match is None:
+        return None
+
+    table = match.group("table")
+    field = _read_server_field(match.group("field"))
+    level = int(match.group("level"))
+    rest = match.group("rest")
+    reason: _RefusalReason
+    if rest.startswith(_NARROWING_REST):
+        reason = "narrowing"
+    elif rest.startswith(_REQUIRES_VALUE_REST):
+        reason = "requires_value"
+    else:
+        reason = "other"
+    remedy = _MIGRATION_REMEDY if in_migration else _DEFINE_TABLE_REMEDY
+
+    message = (
+        f"{context}: SurrealDB refused to change field `{field}` of table `{table}`: the table is SCHEMAFULL, "
+        f"has rows, and the database is at compatibility level {level}. {_WHY[reason]}{remedy}\n"
+        f"Server: {text}\n"
+        f"SQL: {sql.strip()[:500]}"
+    )
+    if others:
+        message += f"\nOther errors: {'; '.join(others)}"
+    return SchemaChangeRefusedError(message, table=table, field=field, level=level, reason=reason, server_message=text)
+
+
+def _check_statements(response: Any, sql: str, context: str, *, in_migration: bool = True) -> None:
     """Raise if any statement in a multi-statement response reported ERR.
 
     ``client.query()`` only raises on an RPC-level failure. A statement that
@@ -43,6 +206,13 @@ def _check_statements(response: Any, sql: str, context: str) -> None:
 
     That is how `AlterField` stayed a silent no-op, and it hid statement-level
     failures in `DataMigration` bodies just as effectively.
+
+    When any error is SurrealDB 4.x's compatibility-level refusal of a field
+    change (a populated SCHEMAFULL table, a narrowing or a type that does not
+    accept NONE), the first such error raises :class:`SchemaChangeRefusedError`
+    instead, the other errors listed after it. Its remedy depends on the
+    caller: ``in_migration=False`` is ``define_table()``, which has no
+    migration to add ``MIGRATE EXISTING ROWS`` to.
     """
     results = getattr(response, "results", None)
     if not results:
@@ -50,6 +220,10 @@ def _check_statements(response: Any, sql: str, context: str) -> None:
 
     errors = [str(r.result) for r in results if getattr(getattr(r, "status", None), "value", None) == "ERR"]
     if errors:
+        for index, text in enumerate(errors):
+            refused = _level_refusal(text, sql, context, in_migration, errors[:index] + errors[index + 1 :])
+            if refused is not None:
+                raise refused
         detail = "; ".join(errors)
         raise MigrationStatementError(f"{context}: {detail}\nSQL: {sql.strip()[:500]}")
 

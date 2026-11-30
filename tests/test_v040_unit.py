@@ -20,9 +20,20 @@ Without ``order_by()``, ``first()`` adds ``ORDER BY id`` before ``LIMIT 1``; an
 ``order_by()`` or a ``similar_to()`` distance order is kept, and the GROUP BY
 path (``values()`` + aggregation) is unchanged.
 
+``SchemaChangeRefusedError`` (#584)
+-----------------------------------
+At compatibility level 4, SurrealDB refuses to change a field of a populated
+SCHEMAFULL table when the new definition narrows the old one or does not accept
+``NONE``. ``_check_statements()`` raises ``SchemaChangeRefusedError`` (a
+``MigrationStatementError``) for that refusal, with the table and field read
+back from the server's text (escaped names unescaped), the level and a reason;
+the remedy depends on the caller (a migration, or ``define_table()``).
+
 The live-server half is ``tests/test_v040_integration.py``.
 """
 
+import copy
+import pickle
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -33,10 +44,17 @@ import pytest
 from src.surreal_orm import BaseSurrealModel, Count, SurrealConfigDict
 from src.surreal_orm.connection_manager import SurrealDBConnectionManager
 from src.surreal_orm.migrations.constants import MIGRATIONS_TABLE
-from src.surreal_orm.migrations.executor import MigrationExecutor
+from src.surreal_orm.migrations.executor import (
+    MigrationExecutor,
+    MigrationStatementError,
+    SchemaChangeRefusedError,
+    _check_statements,
+    _read_server_field,
+)
 from src.surreal_orm.migrations.generator import MigrationGenerator
 from src.surreal_orm.migrations.migration import Migration
 from src.surreal_orm.migrations.operations import CreateIndex, CreateTable, DataMigration, Operation
+from src.surreal_sdk.types import QueryResponse, QueryResult, ResponseStatus
 
 # --------------------------------------------------------------------------- #
 # Helpers
@@ -406,3 +424,284 @@ class TestFirstOnTheGroupPath:
 
         assert row == {"g": "x", "n": 3}
         assert capturing_client.calls == [("SELECT g, count() AS n FROM v40_first_item GROUP BY g;", {})]
+
+
+# --------------------------------------------------------------------------- #
+# SchemaChangeRefusedError — the compatibility-level-4 refusal (#584)
+# --------------------------------------------------------------------------- #
+
+#: The server's text after the table name, for each reason (SurrealDB 4.0.0 and 4.0.1, M5).
+NARROWING_TAIL = (
+    ": the table is SCHEMAFULL in a database at compatibility level 4 and has rows, and the new definition "
+    "does not accept every value the old one did: add MIGRATE EXISTING ROWS"
+)
+REQUIRES_VALUE_TAIL = (
+    ": the table is SCHEMAFULL in a database at compatibility level 4 and has rows, and the "
+    "field's TYPE does not accept NONE: add MIGRATE EXISTING ROWS to say what existing rows hold"
+)
+
+NARROWING_WHY = (
+    "The new definition does not accept every value the old one did; the server compares the two definitions "
+    "and does not read the stored values, so this is refused even when every row would fit. "
+)
+REQUIRES_VALUE_WHY = (
+    "The field's type does not accept NONE; the server refuses this on a populated table without reading the "
+    "stored values (even when every row already holds a valid value), and a DEFAULT does not change that. "
+)
+MIGRATION_REMEDY = (
+    "Add MIGRATE EXISTING ROWS to the field definition (a RawSQL operation until MigrateExistingRows ships in "
+    "0.41.0), or apply the change to an empty table."
+)
+DEFINE_TABLE_REMEDY = (
+    "define_table() cannot add MIGRATE EXISTING ROWS: apply this change through a migration with a RawSQL "
+    "operation that adds it to the field definition, or apply it to an empty table."
+)
+
+BOOK_NARROWING = "Cannot change field `tags` of table `book`" + NARROWING_TAIL
+BOOK_REQUIRES_VALUE = "Cannot change field `price` of table `book`" + REQUIRES_VALUE_TAIL
+SQL = "  ALTER FIELD tags ON book TYPE array<int>;  "
+
+#: M17 (spec §3.2), verbatim: (field as the server writes it, table as the server writes it) -> (field, table).
+M17 = [  # (field as the server writes it, table as the server writes it) -> (field, table)
+    ("``a-b``", "`my-book`", "a-b", "my-book"),  # DEFINE FIELD `a-b` ON `my-book`
+    ("``c\\`d``", "`my-book`", "c`d", "my-book"),  # field c`d
+    ("``x y``", "`my-book`", "x y", "my-book"),
+    ("``p.q``", "`my-book`", "p.q", "my-book"),  # one field named "p.q"
+    ("`meta.k`", "`book`", "meta.k", "book"),  # nested
+    ("`meta.`a-b``", "`t`x`", "meta.a-b", "t`x"),  # nested, escaped part; table t`x is raw
+    ("`n`", "`t`x`", "n", "t`x"),
+    ("``é``", "`t`x`", "é", "t`x"),
+    ("``a-b`.`c-d``", "`u`", "a-b.c-d", "u"),  # two escaped parts
+    ("``x\\\\y``", "`u`", "x\\y", "u"),  # field x\y (one backslash)
+    ("`tags.*`", "`u`", "tags.*", "u"),
+]
+
+
+def _err(*texts: str) -> QueryResponse:
+    """A successful RPC whose statements each report ``ERR`` with ``text``."""
+    return QueryResponse(results=[QueryResult(status=ResponseStatus.ERR, result=t) for t in texts])
+
+
+def _e_c1(context: str, field: str, table: str, why: str, remedy: str, server: str, sql: str = SQL) -> str:
+    return (
+        f"{context}: SurrealDB refused to change field `{field}` of table `{table}`: the table is SCHEMAFULL, "
+        f"has rows, and the database is at compatibility level 4. {why}{remedy}\n"
+        f"Server: {server}\n"
+        f"SQL: {sql.strip()[:500]}"
+    )
+
+
+def _raise(response: QueryResponse, *, in_migration: bool | None = None) -> MigrationStatementError:
+    kwargs = {} if in_migration is None else {"in_migration": in_migration}
+    with pytest.raises(MigrationStatementError) as exc:
+        _check_statements(response, SQL, "Migration failed at Alter field tags on book", **kwargs)
+    return exc.value
+
+
+class TestLevelRefusalNarrowing:
+    """U-C1."""
+
+    def test_raises_the_subclass_with_e_c1(self) -> None:
+        error = _raise(_err(BOOK_NARROWING))
+
+        assert type(error) is SchemaChangeRefusedError
+        assert isinstance(error, MigrationStatementError)
+        assert error.table == "book"
+        assert error.field == "tags"
+        assert error.level == 4
+        assert error.reason == "narrowing"
+        assert error.server_message == BOOK_NARROWING
+        assert str(error) == _e_c1(
+            "Migration failed at Alter field tags on book", "tags", "book", NARROWING_WHY, MIGRATION_REMEDY, BOOK_NARROWING
+        )
+
+    def test_level_is_read_from_the_text(self) -> None:
+        text = BOOK_NARROWING.replace("compatibility level 4", "compatibility level 12")
+        error = _raise(_err(text))
+        assert isinstance(error, SchemaChangeRefusedError)
+        assert error.level == 12
+        assert "the database is at compatibility level 12. " in str(error)
+
+    def test_exported_from_the_migrations_package(self) -> None:
+        from src.surreal_orm import migrations
+
+        assert migrations.SchemaChangeRefusedError is SchemaChangeRefusedError
+        assert "SchemaChangeRefusedError" in migrations.__all__
+
+
+class TestLevelRefusalRequiresValue:
+    """U-C2."""
+
+    def test_raises_the_subclass_with_e_c1(self) -> None:
+        error = _raise(_err(BOOK_REQUIRES_VALUE))
+
+        assert isinstance(error, SchemaChangeRefusedError)
+        assert (error.table, error.field, error.level, error.reason) == ("book", "price", 4, "requires_value")
+        assert str(error) == _e_c1(
+            "Migration failed at Alter field tags on book",
+            "price",
+            "book",
+            REQUIRES_VALUE_WHY,
+            MIGRATION_REMEDY,
+            BOOK_REQUIRES_VALUE,
+        )
+        assert "without reading the stored values" in str(error)
+
+
+class TestLevelRefusalOtherAndUnrelated:
+    """U-C3, U-C4."""
+
+    def test_unknown_tail_is_other_without_why(self) -> None:
+        text = (
+            "Cannot change field `tags` of table `book`: the table is SCHEMAFULL in a database at compatibility "
+            "level 4 and has rows, and something new happened"
+        )
+        error = _raise(_err(text))
+
+        assert isinstance(error, SchemaChangeRefusedError)
+        assert error.reason == "other"
+        assert str(error) == _e_c1("Migration failed at Alter field tags on book", "tags", "book", "", MIGRATION_REMEDY, text)
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "The field 'ghost' does not exist",
+            "Cannot make `u` TYPE RELATION: it holds u:1, which is not an edge. Delete the record first, "
+            "or define the table TYPE ANY",
+            # The fixed separators are missing: not the level refusal.
+            "Cannot change field `tags` of table `book`: something else",
+            # Not at the start of the text.
+            "Oops: " + BOOK_NARROWING,
+        ],
+        ids=["unrelated", "type-relation", "other-cannot-change", "not-at-start"],
+    )
+    def test_unrelated_error_keeps_the_plain_error_and_text(self, text: str) -> None:
+        error = _raise(_err(text))
+
+        assert type(error) is MigrationStatementError
+        assert str(error) == f"Migration failed at Alter field tags on book: {text}\nSQL: {SQL.strip()}"
+
+    def test_two_errors_one_matching(self) -> None:
+        other = "Found field 'tags.*', but the parent is mismatched"
+        error = _raise(_err(other, BOOK_NARROWING))
+
+        assert isinstance(error, SchemaChangeRefusedError)
+        assert error.server_message == BOOK_NARROWING
+        assert str(error) == (
+            _e_c1(
+                "Migration failed at Alter field tags on book",
+                "tags",
+                "book",
+                NARROWING_WHY,
+                MIGRATION_REMEDY,
+                BOOK_NARROWING,
+            )
+            + f"\nOther errors: {other}"
+        )
+
+    def test_first_matching_error_wins_and_the_rest_are_listed(self) -> None:
+        first = "Cannot change field `a` of table `book`" + NARROWING_TAIL
+        error = _raise(_err("e0", first, BOOK_REQUIRES_VALUE, "e3"))
+
+        assert isinstance(error, SchemaChangeRefusedError)
+        assert error.field == "a"
+        assert str(error).endswith(f"\nOther errors: e0; {BOOK_REQUIRES_VALUE}; e3")
+
+    def test_ok_statements_do_not_raise(self) -> None:
+        ok = QueryResponse(results=[QueryResult(status=ResponseStatus.OK, result=None)])
+        _check_statements(ok, SQL, "ctx")
+        _check_statements(QueryResponse(), SQL, "ctx")
+
+
+class TestPickling:
+    """U-C8: the keyword-only constructor needs ``__reduce__`` to pickle and copy."""
+
+    @pytest.mark.parametrize(
+        "clone",
+        [lambda e: pickle.loads(pickle.dumps(e)), copy.copy, copy.deepcopy],
+        ids=["pickle", "copy", "deepcopy"],
+    )
+    def test_round_trip(self, clone: Any) -> None:
+        error = _raise(_err(BOOK_REQUIRES_VALUE))
+        assert isinstance(error, SchemaChangeRefusedError)
+
+        copied = clone(error)
+
+        assert type(copied) is SchemaChangeRefusedError
+        assert str(copied) == str(error)
+        assert copied.args == error.args
+        assert (copied.table, copied.field, copied.level, copied.reason, copied.server_message) == (
+            error.table,
+            error.field,
+            error.level,
+            error.reason,
+            error.server_message,
+        )
+
+
+class TestEscapedNamesAreReadBack:
+    """U-C9: every M17 text (spec §3.2), as the server writes it."""
+
+    @pytest.mark.parametrize(("shown_field", "shown_table", "field", "table"), M17, ids=[row[2] for row in M17])
+    def test_narrowing(self, shown_field: str, shown_table: str, field: str, table: str) -> None:
+        text = f"Cannot change field {shown_field} of table {shown_table}" + NARROWING_TAIL
+        error = _raise(_err(text))
+
+        assert isinstance(error, SchemaChangeRefusedError)
+        assert (error.field, error.table, error.reason) == (field, table, "narrowing")
+        assert str(error) == _e_c1(
+            "Migration failed at Alter field tags on book", field, table, NARROWING_WHY, MIGRATION_REMEDY, text
+        )
+
+    @pytest.mark.parametrize(
+        ("shown_field", "shown_table", "field", "table"),
+        [row for row in M17 if row[2] in ("p.q", "meta.a-b")],
+        ids=["p.q", "meta.a-b"],
+    )
+    def test_requires_value(self, shown_field: str, shown_table: str, field: str, table: str) -> None:
+        text = f"Cannot change field {shown_field} of table {shown_table}" + REQUIRES_VALUE_TAIL
+        error = _raise(_err(text))
+
+        assert isinstance(error, SchemaChangeRefusedError)
+        assert (error.field, error.table, error.reason) == (field, table, "requires_value")
+        assert str(error) == _e_c1(
+            "Migration failed at Alter field tags on book", field, table, REQUIRES_VALUE_WHY, MIGRATION_REMEDY, text
+        )
+
+    @pytest.mark.parametrize(
+        "display",
+        ["`unclosed", "a..b", "a.", ".a", "a`b", "`a`b", "`a`.", "`a` .b"],
+    )
+    def test_reader_returns_an_unreadable_name_unchanged(self, display: str) -> None:
+        assert _read_server_field(display) == display
+
+    def test_reader_unescapes_with_a_callable(self) -> None:
+        r"""A ``\g<0>`` or ``\1`` in the name is text, never a replacement template."""
+        assert _read_server_field("`a\\g<0>\\1`") == "ag<0>1"
+
+
+class TestRemedyByCaller:
+    """U-C10: ``define_table()`` has no migration to add a ``RawSQL`` to."""
+
+    def test_define_table_remedy(self) -> None:
+        error = _raise(_err(BOOK_NARROWING), in_migration=False)
+
+        assert isinstance(error, SchemaChangeRefusedError)
+        assert str(error) == _e_c1(
+            "Migration failed at Alter field tags on book",
+            "tags",
+            "book",
+            NARROWING_WHY,
+            DEFINE_TABLE_REMEDY,
+            BOOK_NARROWING,
+        )
+        assert "RawSQL operation until" not in str(error)
+
+    def test_default_is_the_migration_remedy(self) -> None:
+        assert str(_raise(_err(BOOK_NARROWING))) == str(_raise(_err(BOOK_NARROWING), in_migration=True))
+        assert "RawSQL operation until MigrateExistingRows ships in 0.41.0" in str(_raise(_err(BOOK_NARROWING)))
+
+    def test_unrelated_error_ignores_in_migration(self) -> None:
+        error = _raise(_err("boom"), in_migration=False)
+        assert type(error) is MigrationStatementError
+        assert str(error) == f"Migration failed at Alter field tags on book: boom\nSQL: {SQL.strip()}"

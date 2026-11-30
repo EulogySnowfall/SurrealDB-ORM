@@ -768,8 +768,10 @@ class BaseSurrealModel(BaseModel):
         response = await client.query(combined_sql)
         # client.query() only raises on an RPC-level failure; a rejected
         # statement comes back as a successful RPC carrying status: ERR, so
-        # without this the schema silently failed to apply.
-        _check_statements(response, combined_sql, f"define_table({cls.__name__})")
+        # without this the schema silently failed to apply. in_migration=False:
+        # a compatibility-level-4 refusal cannot be fixed from here (no
+        # MIGRATE EXISTING ROWS), so its remedy points to a migration.
+        _check_statements(response, combined_sql, f"define_table({cls.__name__})", in_migration=False)
 
         return combined_sql
 
