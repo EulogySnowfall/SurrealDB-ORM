@@ -109,10 +109,7 @@ class WebSocketConnection(BaseSurrealConnection):
                 limit what the client sends: that is ``max_request_size``.
             max_request_size: The largest request the client sends, in bytes.
 
-                Experimental: follows SurrealDB's experimental ``files`` capability.
-                File uploads need a server started with
-                ``--allow-experimental=files``. Only ``file_put()`` checks it,
-                before sending: an upload over it raises
+                Only ``file_put()`` checks it, before sending: an upload over it raises
                 ``PayloadTooLargeError`` and nothing is sent. The default,
                 128 MiB, is the server's WebSocket message limit
                 (``SURREAL_WEBSOCKET_MAX_MESSAGE_SIZE``); a larger message

@@ -1074,13 +1074,13 @@ class TestBucketOperations:
         assert op.forwards() == "DEFINE BUCKET b BACKEND 'global://' PERMISSIONS WHERE whereabouts = true;"
 
     @pytest.mark.parametrize("name", ["DefineBucket", "AlterBucket", "RemoveBucket", "BucketState"])
-    def test_experimental_label(self, name: str) -> None:
+    def test_no_experimental_label(self, name: str) -> None:
         import surreal_orm.migrations as migrations
 
         doc = getattr(migrations, name).__doc__
         assert doc is not None
-        assert "experimental" in doc.lower()
-        assert "files" in doc
+        assert "experimental" not in doc.lower()
+        assert "--allow-experimental" not in doc
 
     def test_define_bucket_docstring_warns_about_full_first(self) -> None:
         from surreal_orm.migrations.operations import DefineBucket
@@ -2038,11 +2038,12 @@ class TestDeleteFile:
 
 
 # ---------------------------------------------------------------------------
-# U34 — experimental label on the public API (P1, AC15)
+# U34 — file storage is stable on SurrealDB 4.x: no "experimental" label on the
+# public API (0.40.0, U-D1), except FilesNotEnabledError's 3.x sentence
 # ---------------------------------------------------------------------------
 
 
-def _experimental_objects() -> list[tuple[str, Any]]:
+def _file_storage_objects() -> list[tuple[str, Any]]:
     from surreal_orm.migrations.define_parser import parse_define_bucket
     from surreal_orm.migrations.operations import AlterBucket, DefineBucket, RemoveBucket
     from surreal_orm.migrations.state import BucketState
@@ -2084,17 +2085,21 @@ def _experimental_objects() -> list[tuple[str, Any]]:
     return objects
 
 
-EXPERIMENTAL_OBJECTS = _experimental_objects()
+FILE_STORAGE_OBJECTS = _file_storage_objects()
 
 
-class TestExperimentalLabel:
-    @pytest.mark.parametrize("obj", [obj for _, obj in EXPERIMENTAL_OBJECTS], ids=[n for n, _ in EXPERIMENTAL_OBJECTS])
-    def test_docstring_says_experimental_files(self, obj: Any) -> None:
+class TestNoExperimentalLabel:
+    @pytest.mark.parametrize("obj", [obj for _, obj in FILE_STORAGE_OBJECTS], ids=[n for n, _ in FILE_STORAGE_OBJECTS])
+    def test_docstring_has_no_experimental_label(self, obj: Any) -> None:
         doc = getattr(obj, "__doc__", None) or ""
-        assert "experimental" in doc.lower()
-        assert "files" in doc
-        # L1: the flag the server needs.
-        assert "--allow-experimental=files" in doc
+        assert doc
+        if obj.__name__ == "FilesNotEnabledError":
+            # D8: kept and exported, raised only by a 3.x server without the flag.
+            assert "SurrealDB 3.x" in doc
+            assert "--allow-experimental=files" in doc
+            return
+        assert "experimental" not in doc.lower()
+        assert "--allow-experimental" not in doc
 
     def test_define_bucket_warns_about_full_first(self) -> None:
         # §9 / P3: the FULL default is the first warning of DefineBucket.

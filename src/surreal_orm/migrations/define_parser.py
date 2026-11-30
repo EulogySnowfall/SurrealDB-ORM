@@ -1167,8 +1167,8 @@ def _bucket_permission_rule(text: str, statement: str) -> tuple[str, str]:
 def parse_define_bucket(statement: str) -> BucketState:
     """Parse a DEFINE BUCKET statement into a BucketState.
 
-    Experimental: follows SurrealDB's experimental ``files`` capability.
-    Buckets exist only on a server started with ``--allow-experimental=files``.
+    SurrealDB 4.x requires a ``BACKEND``; ``BACKEND 'global://'`` names the
+    server's global bucket.
 
     Reads what ``INFO FOR DB`` reports under ``buckets`` — clauses in the
     order ``READONLY BACKEND PERMISSIONS COMMENT``, ``PERMISSIONS FULL`` when

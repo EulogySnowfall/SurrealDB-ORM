@@ -963,8 +963,6 @@ class BaseSurrealModel(BaseModel):
         """
         Map each file-pointer *column* name to the buckets it accepts.
 
-        Experimental: follows SurrealDB's experimental ``files`` capability.
-
         Covers :class:`~surreal_orm.fields.FileField` /
         :class:`~surreal_orm.fields.ImageField` (also inside ``| None``) and a
         bare ``FileRef`` annotation.  Like :meth:`get_foreign_key_columns`,
@@ -1953,7 +1951,7 @@ class BaseSurrealModel(BaseModel):
         )
 
     # ------------------------------------------------------------------
-    # File storage helpers (experimental ``files`` capability)
+    # File storage helpers
     # ------------------------------------------------------------------
 
     def _file_field(self, field: str) -> "tuple[_FileMarker, str]":
@@ -1991,11 +1989,8 @@ class BaseSurrealModel(BaseModel):
         """
         Store *data* as a file and point the file field *field* at it.
 
-        Experimental: follows SurrealDB's experimental ``files`` capability.
-        The server must be started with ``--allow-experimental=files``
-        (``SURREAL_CAPS_ALLOW_EXPERIMENTAL=files``). A bucket defined without
-        ``PERMISSIONS`` is ``FULL``: every record user can read and write
-        every file in it.
+        A bucket defined without ``PERMISSIONS`` is ``FULL``: every record
+        user can read and write every file in it.
 
         The file goes to *bucket*, or to the field's first bucket, under
         *key*, or under ``/<table>/<id>/<column>`` by default (the column is
@@ -2050,7 +2045,7 @@ class BaseSurrealModel(BaseModel):
                 key.
             PayloadTooLargeError: The upload is over the WebSocket client's
                 ``max_request_size`` too.
-            FilesNotEnabledError: The server's ``files`` capability is off.
+            FilesNotEnabledError: A SurrealDB 3.x server without the ``files`` capability.
             QueryError: The server rejected the write (missing or read-only
                 bucket, permission denied).
             SurrealDbError: The record update affected no record.
@@ -2100,9 +2095,6 @@ class BaseSurrealModel(BaseModel):
         """
         Read the content of the file the field *field* points to.
 
-        Experimental: follows SurrealDB's experimental ``files`` capability.
-        The server must be started with ``--allow-experimental=files``.
-
         Reads the local value of the field (no refresh) over the model's
         HTTP connection, which caps no download size; the whole file is
         held in memory.
@@ -2110,7 +2102,7 @@ class BaseSurrealModel(BaseModel):
         Raises:
             ValueError: *field* is not a file field, or it holds no pointer.
             FileNotFoundError: No file exists under the pointer.
-            FilesNotEnabledError: The server's ``files`` capability is off.
+            FilesNotEnabledError: A SurrealDB 3.x server without the ``files`` capability.
             QueryError: The server rejected the read (missing bucket,
                 permission denied).
         """
@@ -2130,9 +2122,6 @@ class BaseSurrealModel(BaseModel):
         """
         Delete the file the field *field* points to, then clear the field.
 
-        Experimental: follows SurrealDB's experimental ``files`` capability.
-        The server must be started with ``--allow-experimental=files``.
-
         The file is deleted first (deleting a missing file succeeds), then
         the record's column is removed (``NONE``) through the same path as
         :meth:`merge` (update signals, ``QueryCache`` invalidation,
@@ -2144,7 +2133,7 @@ class BaseSurrealModel(BaseModel):
             TypeError: The model is a materialized view.
             ValueError: *field* is not a file field, or the instance has no
                 id while the field holds a pointer.
-            FilesNotEnabledError: The server's ``files`` capability is off.
+            FilesNotEnabledError: A SurrealDB 3.x server without the ``files`` capability.
             QueryError: The server rejected the delete (missing or read-only
                 bucket, permission denied).
             SurrealDbError: The record update affected no record.
@@ -2164,10 +2153,7 @@ class BaseSurrealModel(BaseModel):
 
     async def file_info(self, field: str) -> FileInfo | None:
         """
-        Read the metadata (size, last write) of the file the field *field* points to.
-
-        Experimental: follows SurrealDB's experimental ``files`` capability.
-        The server must be started with ``--allow-experimental=files``.
+        Read the metadata (size, last write, etag on SurrealDB 4.x) of the file the field *field* points to.
 
         Returns:
             The file's ``FileInfo``, or ``None`` when the field holds no
@@ -2175,7 +2161,7 @@ class BaseSurrealModel(BaseModel):
 
         Raises:
             ValueError: *field* is not a file field.
-            FilesNotEnabledError: The server's ``files`` capability is off.
+            FilesNotEnabledError: A SurrealDB 3.x server without the ``files`` capability.
             QueryError: The server rejected the call.
         """
         self._file_field(field)

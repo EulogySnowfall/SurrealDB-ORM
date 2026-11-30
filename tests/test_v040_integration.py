@@ -33,6 +33,11 @@ BACKEND``). ``DefineBucket(backend=None)`` renders ``BACKEND 'global://'``,
 which parses: a server started without ``SURREAL_GLOBAL_BUCKET`` (the test
 servers) refuses it because no global bucket is configured.
 
+``FileInfo.etag`` (#586)
+------------------------
+SurrealDB 4.x reports an ``etag`` in every ``file::head()`` / ``file::list()``
+entry; ``FileInfo`` carries it. File storage needs no server flag on 4.x.
+
 The unit half is ``tests/test_v040_unit.py``.
 """
 
@@ -62,6 +67,7 @@ from src.surreal_orm.migrations.operations import (
     Operation,
 )
 from src.surreal_orm.migrations.state import SchemaState
+from surreal_sdk.files import FileInfo, FileRef
 from tests.conftest import SURREALDB_NAMESPACE, SURREALDB_PASS, SURREALDB_URL, SURREALDB_USER
 
 SURREALDB_DATABASE = "test_v040"
@@ -422,3 +428,31 @@ async def test_the_global_bucket_statement_parses_and_names_the_missing_configur
         assert f"DEFINE BUCKET {GLOBAL_BUCKET} BACKEND 'global://';" in str(exc.value)
     finally:
         await _ok(f"REMOVE BUCKET IF EXISTS {GLOBAL_BUCKET};")
+
+
+# --------------------------------------------------------------------------- #
+# FileInfo.etag (#586)
+# --------------------------------------------------------------------------- #
+
+ETAG_BUCKET = "v40_files"
+
+
+@pytest.mark.integration
+async def test_file_head_and_file_list_carry_the_etag() -> None:
+    """I-B2: every ``FileInfo`` from a ``memory`` bucket has a non-empty ``str`` etag."""
+    client = await surreal_orm.SurrealDBConnectionManager.get_client()
+    try:
+        await _ok(f"DEFINE BUCKET OVERWRITE {ETAG_BUCKET} BACKEND 'memory';")
+        for key in ("/e/a.txt", "/e/b.txt"):
+            await client.file_put(FileRef(ETAG_BUCKET, key), key.encode())
+
+        head = await client.file_head(FileRef(ETAG_BUCKET, "/e/a.txt"))
+        listed = await client.file_list(ETAG_BUCKET, prefix="/e/")
+
+        assert isinstance(head, FileInfo)
+        assert [info.key for info in listed] == ["/e/a.txt", "/e/b.txt"]
+        for info in (head, *listed):
+            assert isinstance(info.etag, str) and info.etag, info
+        assert listed[0] == head
+    finally:
+        await _ok(f"REMOVE BUCKET IF EXISTS {ETAG_BUCKET};")

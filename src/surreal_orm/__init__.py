@@ -139,7 +139,7 @@ __all__ = [
     "Encrypted",
     "VectorField",
     "ReferencesField",
-    # File storage (experimental: SurrealDB files capability)
+    # File storage
     "FileField",
     "ImageField",
     "FileRef",

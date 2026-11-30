@@ -83,7 +83,7 @@ __all__ = [
     "RebuildIndex",
     "DefineGraphQLConfig",
     "RemoveGraphQLConfig",
-    # File storage buckets (experimental: SurrealDB's ``files`` capability)
+    # File storage buckets
     "DefineBucket",
     "AlterBucket",
     "RemoveBucket",

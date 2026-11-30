@@ -342,11 +342,12 @@ class TestExports:
         assert surreal_sdk.FileInfo is FileInfo
 
     @pytest.mark.parametrize("obj", [FileRef, FileInfo])
-    def test_experimental_label(self, obj: type) -> None:
+    def test_no_experimental_label(self, obj: type) -> None:
+        """File storage is stable on SurrealDB 4.x: no "experimental" label, no server flag."""
         doc = obj.__doc__ or ""
-        assert "experimental" in doc.lower()
-        assert "files" in doc
-        assert "--allow-experimental=files" in doc
+        assert doc
+        assert "experimental" not in doc.lower()
+        assert "--allow-experimental" not in doc
 
 
 # --------------------------------------------------------------------------- U13: JSON Lines ``$file`` tag
@@ -854,13 +855,18 @@ class TestFileExports:
         assert surreal_sdk.FilesNotEnabledError is FilesNotEnabledError
         assert issubclass(FilesNotEnabledError, QueryError)
 
-    @pytest.mark.parametrize("name", ["FilesNotEnabledError", *FILE_METHODS])
-    def test_experimental_label(self, name: str) -> None:
-        obj = FilesNotEnabledError if name == "FilesNotEnabledError" else getattr(BaseSurrealConnection, name)
-        doc = obj.__doc__ or ""
-        assert "experimental" in doc.lower()
-        assert "files" in doc
+    def test_files_not_enabled_error_is_documented_as_3x_only(self) -> None:
+        """The one docstring that keeps the flag: only a SurrealDB 3.x server raises it."""
+        doc = FilesNotEnabledError.__doc__ or ""
+        assert "SurrealDB 3.x" in doc
         assert "--allow-experimental=files" in doc
+
+    @pytest.mark.parametrize("name", FILE_METHODS)
+    def test_no_experimental_label(self, name: str) -> None:
+        doc = getattr(BaseSurrealConnection, name).__doc__ or ""
+        assert doc
+        assert "experimental" not in doc.lower()
+        assert "--allow-experimental" not in doc
 
 
 # --------------------------------------------------------------------------- U10, U11: request-size limits
@@ -1060,7 +1066,8 @@ class TestMaxRequestSize:
     def test_constructor_documents_it(self, factory: type[BaseSurrealConnection]) -> None:
         doc = factory.__init__.__doc__ or ""
         assert "max_request_size" in doc
-        assert "Experimental: follows SurrealDB's experimental ``files`` capability." in doc
+        assert "experimental" not in doc.lower()
+        assert "--allow-experimental" not in doc
         if factory is WebSocketConnection:
             assert "max_message_size" in doc
 
@@ -1136,6 +1143,8 @@ class TestPayloadTooLargeError:
         assert error.limit is None
         assert error.query is None
 
-    def test_experimental_label(self) -> None:
+    def test_no_experimental_label(self) -> None:
         doc = PayloadTooLargeError.__doc__ or ""
-        assert "Experimental: follows SurrealDB's experimental ``files`` capability." in doc
+        assert doc
+        assert "experimental" not in doc.lower()
+        assert "--allow-experimental" not in doc

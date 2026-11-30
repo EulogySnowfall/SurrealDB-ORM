@@ -1889,11 +1889,6 @@ class DefineBucket(Operation):
     r"""
     Define a file storage bucket.
 
-    Experimental: follows SurrealDB's experimental ``files`` capability.
-    The server must be started with ``--allow-experimental=files``
-    (``SURREAL_CAPS_ALLOW_EXPERIMENTAL=files``); otherwise the statement fails
-    and the executor raises ``FilesNotEnabledError``.
-
     Warning:
         Without ``permissions`` the bucket is ``FULL``: every record user can
         read and write every file in it. Restrict it with a rule on
@@ -1907,10 +1902,13 @@ class DefineBucket(Operation):
     ``backend`` is a plain string passed to the server unchanged
     (``'memory'``, ``'file:/dir'`` with the directory in
     ``SURREAL_BUCKET_FOLDER_ALLOWLIST``…); the server rejects one it does not
-    support. ``None`` uses the server's global bucket
-    (``SURREAL_GLOBAL_BUCKET``). ``backend``, ``permissions`` and ``comment``
-    are migration-author text, like table permissions: never build them from
-    user input. A name that is not an identifier is written in backticks.
+    support. ``None`` is the server's global bucket, rendered
+    ``BACKEND 'global://'``; the server refuses it (``No global bucket has
+    been configured``) unless started with ``SURREAL_GLOBAL_BUCKET``.
+    SurrealDB 4.x requires a ``BACKEND``. ``backend``, ``permissions`` and
+    ``comment`` are migration-author text, like table permissions: never build
+    them from user input. A name that is not an identifier is written in
+    backticks.
 
     Example:
         DefineBucket("avatars", backend="memory", readonly=True,
@@ -1971,9 +1969,6 @@ class AlterBucket(Operation):
     """
     Redefine a file storage bucket that already exists.
 
-    Experimental: follows SurrealDB's experimental ``files`` capability.
-    The server must be started with ``--allow-experimental=files``.
-
     The statement is ``DEFINE BUCKET OVERWRITE``, which replaces the **whole**
     definition: an omitted ``PERMISSIONS`` becomes ``FULL`` and an omitted
     ``COMMENT`` is dropped. State every clause the bucket should keep.
@@ -1983,7 +1978,10 @@ class AlterBucket(Operation):
     import). Only an operation that knows it — ``previous_permissions`` set,
     as :meth:`from_bucket_states` always does — is reversible; without it
     ``backwards()`` is empty. ``previous_backend`` cannot be the signal:
-    ``None`` is a valid backend (the global bucket). The same warnings as
+    ``None`` is a valid backend: the server's global bucket, rendered
+    ``BACKEND 'global://'``; the server refuses it (``No global bucket has
+    been configured``) unless started with ``SURREAL_GLOBAL_BUCKET``.
+    SurrealDB 4.x requires a ``BACKEND``. The same warnings as
     :class:`DefineBucket` apply.
 
     Example:
@@ -2065,9 +2063,6 @@ class AlterBucket(Operation):
 class RemoveBucket(Operation):
     """
     Remove a file storage bucket.
-
-    Experimental: follows SurrealDB's experimental ``files`` capability.
-    The server must be started with ``--allow-experimental=files``.
 
     Irreversible: the bucket's definition is gone, and with a ``memory``
     backend so are its files. ``makemigrations`` holds it back unless

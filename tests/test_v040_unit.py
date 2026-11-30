@@ -39,12 +39,21 @@ SurrealDB 4.x refuses a ``DEFINE BUCKET`` without a ``BACKEND`` clause.
 ``None`` and ``BucketState`` equality treats ``'global://'`` as ``None``, so the
 render round-trips and a database read compares equal to a model state.
 
+``FileInfo.etag`` (#586)
+------------------------
+SurrealDB 4.x adds an ``etag`` to every ``file::head()`` / ``file::list()``
+entry. ``FileInfo.from_result()`` keeps it when it is a string (quotes
+included), else ``None``; it takes no part in equality or hashing, so a
+``FileInfo`` built by hand still equals the server's.
+
 The live-server half is ``tests/test_v040_integration.py``.
 """
 
 import copy
+import dataclasses
 import pickle
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -74,6 +83,7 @@ from src.surreal_orm.migrations.operations import (
     Operation,
 )
 from src.surreal_orm.migrations.state import BucketState, SchemaState, normalize_bucket_backend
+from src.surreal_sdk.files import FileInfo, FileRef
 from src.surreal_sdk.types import QueryResponse, QueryResult, ResponseStatus
 
 # --------------------------------------------------------------------------- #
@@ -869,3 +879,49 @@ class TestGlobalBucketReadBack:
         assert parse_define_bucket(DefineBucket.from_bucket_state(state).forwards()).backend is None
         altered = AlterBucket.from_bucket_states(BucketState(name=state.name, backend="memory"), state)
         assert parse_define_bucket(altered.forwards()) == state
+
+
+# --------------------------------------------------------------------------- #
+# FileInfo.etag (#586)
+# --------------------------------------------------------------------------- #
+
+ETAG_UPDATED = datetime(2026, 11, 30, 12, 0, tzinfo=UTC)
+
+
+def _file_entry(**extra: Any) -> dict[str, Any]:
+    """One ``file::head()`` / ``file::list()`` entry as the CBOR decoder hands it over."""
+    return {"file": FileRef("v40_b", "/a.txt"), "size": 2, "updated": ETAG_UPDATED, **extra}
+
+
+class TestFileInfoEtag:
+    """U-B3: the etag SurrealDB 4.x reports, kept as sent and never compared."""
+
+    def test_read_as_sent(self) -> None:
+        assert FileInfo.from_result(_file_entry(etag='"5a"')).etag == '"5a"'
+
+    def test_absent_is_none(self) -> None:
+        assert FileInfo.from_result(_file_entry()).etag is None
+
+    @pytest.mark.parametrize("etag", [None, 5, b'"5a"', ["5a"], True])
+    def test_not_a_str_is_none(self, etag: Any) -> None:
+        assert FileInfo.from_result(_file_entry(etag=etag)).etag is None
+
+    def test_defaults_to_none(self) -> None:
+        assert FileInfo(file=FileRef("v40_b", "/a.txt"), size=2, updated=ETAG_UPDATED).etag is None
+
+    def test_not_compared(self) -> None:
+        with_etag = FileInfo.from_result(_file_entry(etag='"5a"'))
+        other_etag = FileInfo.from_result(_file_entry(etag='"6b"'))
+        by_hand = FileInfo(file=FileRef("v40_b", "/a.txt"), size=2, updated=ETAG_UPDATED)
+        assert with_etag == other_etag == by_hand
+        assert hash(with_etag) == hash(other_etag) == hash(by_hand)
+
+    def test_other_fields_still_compared(self) -> None:
+        assert FileInfo.from_result(_file_entry(etag='"5a"')) != FileInfo.from_result({**_file_entry(etag='"5a"'), "size": 3})
+
+    def test_last_field_and_frozen_slotted(self) -> None:
+        assert [f.name for f in dataclasses.fields(FileInfo)] == ["file", "size", "updated", "etag"]
+        info = FileInfo.from_result(_file_entry(etag='"5a"'))
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            info.etag = '"6b"'  # type: ignore[misc]
+        assert not hasattr(info, "__dict__")

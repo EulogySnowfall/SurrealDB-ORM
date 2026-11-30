@@ -237,8 +237,10 @@ class BucketState:
     """
     Represents the state of a file storage bucket (``DEFINE BUCKET``).
 
-    Experimental: follows SurrealDB's experimental ``files`` capability.
-    Buckets exist only on a server started with ``--allow-experimental=files``.
+    A ``None`` backend is the server's global bucket, rendered
+    ``BACKEND 'global://'``; the server refuses it (``No global bucket has
+    been configured``) unless started with ``SURREAL_GLOBAL_BUCKET``.
+    SurrealDB 4.x requires a ``BACKEND``.
 
     Equality reads ``None`` permissions as ``"FULL"`` (the server's default)
     and the keywords case-insensitively, so a bucket defined without a
@@ -429,8 +431,7 @@ class SchemaState:
             does not describe buckets. ``DatabaseIntrospector`` always sets a
             dict; ``ModelIntrospector`` leaves ``None`` (models never declare
             buckets); a hand-built state opts in by setting a dict, which then
-            lists every bucket (``{}``: none). Experimental: follows
-            SurrealDB's experimental ``files`` capability.
+            lists every bucket (``{}``: none).
         compatibility: The database's compatibility level (``4`` for a
             database created by SurrealDB 4.x, ``3`` for one upgraded from
             3.x until ``ALTER DATABASE COMPATIBILITY 4``); ``None`` when not

@@ -99,7 +99,7 @@ class DatabaseIntrospector:
         if isinstance(level, int) and not isinstance(level, bool):
             state.compatibility = level
 
-        # File storage buckets (experimental ``files`` capability)
+        # File storage buckets
         buckets_info = db_info.get("buckets", {})
         if isinstance(buckets_info, dict):
             for bucket_define_stmt in buckets_info.values():
