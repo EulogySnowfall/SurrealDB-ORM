@@ -9,6 +9,12 @@ first operation statement, so a bad index in a later migration leaves the
 database exactly as it was: not even the earlier migrations are applied or
 recorded.
 
+``first()`` orders by ``id`` (#583)
+-----------------------------------
+Without ``ORDER BY`` an indexed filter returns its rows in index order, so
+``first()`` used to return the row with the smallest indexed value, not the
+smallest id. It adds ``ORDER BY id`` when no ordering is set.
+
 The unit half is ``tests/test_v040_unit.py``.
 """
 
@@ -21,6 +27,7 @@ from typing import Any
 import pytest
 
 from src import surreal_orm
+from src.surreal_orm import BaseSurrealModel, SurrealConfigDict
 from src.surreal_orm.migrations.constants import MIGRATIONS_TABLE
 from src.surreal_orm.migrations.executor import MigrationExecutor
 from src.surreal_orm.migrations.generator import MigrationGenerator
@@ -30,7 +37,15 @@ from tests.conftest import SURREALDB_NAMESPACE, SURREALDB_PASS, SURREALDB_URL, S
 SURREALDB_DATABASE = "test_v040"
 
 IX_TABLE = "v40_ix"
-TABLES = [IX_TABLE, MIGRATIONS_TABLE]
+PERSON_TABLE = "v40_person"
+TABLES = [IX_TABLE, PERSON_TABLE, MIGRATIONS_TABLE]
+
+
+class V40Person(BaseSurrealModel):
+    model_config = SurrealConfigDict(table_name=PERSON_TABLE)
+
+    id: str | None = None
+    age: int
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -118,3 +133,16 @@ async def test_the_first_migration_alone_still_applies(migrations_dir: Path) -> 
 
     assert IX_TABLE in await _tables()
     assert (await _query(f"SELECT VALUE name FROM {MIGRATIONS_TABLE};")).all_records == [first]
+
+
+@pytest.mark.integration
+async def test_first_orders_by_id_on_an_indexed_filter() -> None:
+    """I-F1: index order would give ``v40_person:14`` (age 86); ``first()`` gives id 1."""
+    await _query(f"DEFINE INDEX v40_person_age ON {PERSON_TABLE} FIELDS age;")
+    for n in range(1, 21):
+        await _query(f"CREATE {PERSON_TABLE}:{n} SET age = $age;", {"age": 100 - n})
+
+    person = await V40Person.objects().filter(age__gt=85).first()
+
+    assert person.age == 99
+    assert person.id == "1"

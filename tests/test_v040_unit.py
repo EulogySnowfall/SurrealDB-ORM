@@ -14,6 +14,12 @@ Construction does not check: a migration file holding such an operation, applied
 on 3.x, must still import, roll back (``backwards()`` is a harmless
 ``REMOVE INDEX``) and be listed by ``get_migration_status()``.
 
+``first()`` orders by ``id`` (#583)
+-----------------------------------
+Without ``order_by()``, ``first()`` adds ``ORDER BY id`` before ``LIMIT 1``; an
+``order_by()`` or a ``similar_to()`` distance order is kept, and the GROUP BY
+path (``values()`` + aggregation) is unchanged.
+
 The live-server half is ``tests/test_v040_integration.py``.
 """
 
@@ -24,6 +30,7 @@ from typing import Any
 
 import pytest
 
+from src.surreal_orm import BaseSurrealModel, Count, SurrealConfigDict
 from src.surreal_orm.connection_manager import SurrealDBConnectionManager
 from src.surreal_orm.migrations.constants import MIGRATIONS_TABLE
 from src.surreal_orm.migrations.executor import MigrationExecutor
@@ -305,3 +312,97 @@ class TestUpgradeChecksBeforeSending:
 
         assert await executor.upgrade(target="0001_ok") == ["0001_ok"]
         assert "UPDATE v40_a SET x = 1;" in fake_client.queries
+
+
+# --------------------------------------------------------------------------- #
+# first() orders by id when no ordering is set (#583)
+# --------------------------------------------------------------------------- #
+
+
+class V40FirstItem(BaseSurrealModel):
+    model_config = SurrealConfigDict(table_name="v40_first_item")
+
+    id: str | None = None
+    a: int | None = None
+    g: str | None = None
+    e: list[float] | None = None
+
+
+class _CapturingClient:
+    """Records every query with its bindings and answers it with ``rows``."""
+
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self.rows = rows
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def query(self, sql: str, variables: dict[str, Any] | None = None) -> Any:
+        self.calls.append((sql, dict(variables or {})))
+        return SimpleNamespace(results=[], is_empty=not self.rows, all_records=list(self.rows))
+
+
+@pytest.fixture
+def capturing_client(monkeypatch: pytest.MonkeyPatch) -> Iterator[_CapturingClient]:
+    client = _CapturingClient([{"a": 2, "g": "x"}])
+
+    async def get_client(cls: Any = None, *args: Any, **kwargs: Any) -> _CapturingClient:
+        return client
+
+    monkeypatch.setattr(SurrealDBConnectionManager, "get_client", classmethod(get_client))
+    yield client
+
+
+class TestFirstOrdersById:
+    """U-F1 (C-1, C-4): without ``order_by()``, ``first()`` sends ``ORDER BY id`` before ``LIMIT 1``."""
+
+    async def test_filtered(self, capturing_client: _CapturingClient) -> None:
+        item = await V40FirstItem.objects().filter(a__gt=1).first()
+
+        assert isinstance(item, V40FirstItem)
+        assert capturing_client.calls == [("SELECT * FROM v40_first_item WHERE a > $_f0 ORDER BY id LIMIT 1;", {"_f0": 1})]
+
+    async def test_bare(self, capturing_client: _CapturingClient) -> None:
+        await V40FirstItem.objects().first()
+
+        assert capturing_client.calls == [("SELECT * FROM v40_first_item ORDER BY id LIMIT 1;", {})]
+
+    async def test_no_row_still_raises(self, capturing_client: _CapturingClient) -> None:
+        capturing_client.rows = []
+
+        with pytest.raises(V40FirstItem.DoesNotExist):
+            await V40FirstItem.objects().first()
+
+        assert capturing_client.calls[0][0] == "SELECT * FROM v40_first_item ORDER BY id LIMIT 1;"
+
+    async def test_exec_alone_is_not_ordered(self, capturing_client: _CapturingClient) -> None:
+        """C-F4: only ``first()`` adds the order; ``exec()`` and ``limit()`` are unchanged."""
+        await V40FirstItem.objects().limit(1).exec()
+
+        assert capturing_client.calls == [("SELECT * FROM v40_first_item LIMIT 1;", {})]
+
+
+class TestFirstKeepsAnExplicitOrder:
+    """U-F2 (C-2, C-3): an ``order_by()`` or a ``similar_to()`` order is kept as it was."""
+
+    async def test_order_by(self, capturing_client: _CapturingClient) -> None:
+        await V40FirstItem.objects().order_by("-a").first()
+
+        assert capturing_client.calls == [("SELECT * FROM v40_first_item ORDER BY a DESC LIMIT 1;", {})]
+
+    async def test_similar_to(self, capturing_client: _CapturingClient) -> None:
+        await V40FirstItem.objects().similar_to("e", [0.1, 0.2], limit=3).first()
+
+        sql = capturing_client.calls[0][0]
+        assert sql.endswith(" ORDER BY _knn_distance LIMIT 1;"), sql
+        assert "ORDER BY id" not in sql
+
+
+class TestFirstOnTheGroupPath:
+    """U-F3 (C-F3): ``values()`` + aggregation sends the same GROUP BY text as before."""
+
+    async def test_unchanged(self, capturing_client: _CapturingClient) -> None:
+        capturing_client.rows = [{"g": "x", "n": 3}]
+
+        row = await V40FirstItem.objects().values("g").annotate(n=Count()).first()
+
+        assert row == {"g": "x", "n": 3}
+        assert capturing_client.calls == [("SELECT g, count() AS n FROM v40_first_item GROUP BY g;", {})]

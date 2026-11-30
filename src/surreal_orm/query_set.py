@@ -117,6 +117,7 @@ class QuerySet(Generic[T]):
             _limit (int | None): The maximum number of records to retrieve.
             _offset (int | None): The number of records to skip before starting to return records.
             _order_by (str | None): The field and direction to order the results by.
+            _first_by_id (bool): Set by ``first()``: order by ``id`` when no other ordering is set.
             _model_table (str): The name of the table in SurrealDB.
             _variables (dict): A dictionary of variables to be used in the query.
         """
@@ -127,6 +128,8 @@ class QuerySet(Generic[T]):
         self._limit: int | None = None
         self._offset: int | None = None
         self._order_by: str | None = None
+        # Set by first(): ORDER BY id when no other ordering is set.
+        self._first_by_id: bool = False
         self._model_table: str = model.get_table_name()
         self._variables: dict[str, Any] = {}
         # Names passed to .variables(), kept apart from _variables: compiling
@@ -2391,6 +2394,10 @@ class QuerySet(Generic[T]):
         elif self._knn_field:
             # Auto-order by KNN distance when no explicit order set
             query += " ORDER BY _knn_distance"
+        elif self._first_by_id:
+            # first() without an ordering: the server's scan order is not
+            # fixed (index order on an indexed filter), the id order is.
+            query += " ORDER BY id"
 
         # Append LIMIT if set
         if self._limit is not None:
@@ -2568,6 +2575,12 @@ class QuerySet(Generic[T]):
         This method modifies the QuerySet to limit the results to one and retrieves the first record.
         If no records are found, it raises ``DoesNotExist``.
 
+        Without ``order_by()``, the query is ordered by ``id`` (as Django orders by the primary
+        key), so the result does not depend on the server's scan order: SurrealDB 4.x returns
+        rows in any order without ``ORDER BY``, and an indexed filter returns them in index
+        order. A ``similar_to()`` query keeps its distance order. On an indexed range filter
+        this costs a top-1 sort.
+
         Returns:
             BaseSurrealModel | dict: The first model instance if available, or a dictionary if
             model validation fails.
@@ -2582,6 +2595,7 @@ class QuerySet(Generic[T]):
             ```
         """
         self._limit = 1
+        self._first_by_id = True
         results = await self.exec()
         if results:
             return results[0]
