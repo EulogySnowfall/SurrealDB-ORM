@@ -231,7 +231,9 @@ async def test_c9_indexes() -> None:
         "o1": (1, "c", "b"),
         "o2": (3, "a", None),
         "o3": (None, None, None),
-        "o4": (None, "z", None),
+        # last() is `[$]`: on SurrealDB 4.x it is NONE on a value that is not an
+        # array (o4's object items); 3.x returned the value itself.
+        "o4": (None, None, None),
         "o5": (None, None, None),
     }
 
@@ -285,9 +287,11 @@ async def test_c24_rule_p_inside_pick_value() -> None:
 
 # I10 — composition matrix (rule P): every step applies to the value built so far.
 COMPOSITION = [
-    # field("sku") x {first, last, at(1), where} — C19, C21
+    # field("sku") x {first, last, at(1), where} — C19, C21. last() is `[$]`,
+    # NONE on a non-array value on SurrealDB 4.x (o4's items.sku is "z"; 3.x
+    # returned "z").
     ("field-first", lambda: FieldPath("items").field("sku").first(), {"o1": "a", "o2": "a"}, {}),
-    ("field-last", lambda: FieldPath("items").field("sku").last(), {"o1": "c", "o2": "a", "o4": "z"}, {}),
+    ("field-last", lambda: FieldPath("items").field("sku").last(), {"o1": "c", "o2": "a"}, {}),
     ("field-at1", lambda: FieldPath("items").field("sku").at(1), {"o1": "b"}, {}),
     (
         "field-where",
@@ -295,14 +299,9 @@ COMPOSITION = [
         {"o1": ["b"], "o2": [], "o3": []},
         {"o4": (None, [])},
     ),
-    # pick("sku") x {first, last, at(1), where} — C20, C21
+    # pick("sku") x {first, last, at(1), where} — C20, C21 (pick-last on o4: as field-last)
     ("pick-first", lambda: FieldPath("items").pick("sku").first(), {"o1": {"sku": "a"}, "o2": {"sku": "a"}}, {}),
-    (
-        "pick-last",
-        lambda: FieldPath("items").pick("sku").last(),
-        {"o1": {"sku": "c"}, "o2": {"sku": "a"}, "o4": {"sku": "z"}},
-        {},
-    ),
+    ("pick-last", lambda: FieldPath("items").pick("sku").last(), {"o1": {"sku": "c"}, "o2": {"sku": "a"}}, {}),
     ("pick-at1", lambda: FieldPath("items").pick("sku").at(1), {"o1": {"sku": "b"}}, {}),
     (
         "pick-where",
