@@ -99,6 +99,7 @@ from src.surreal_orm.migrations.generator import MigrationGenerator
 from src.surreal_orm.migrations.migration import Migration
 from src.surreal_orm.migrations.operations import (
     AlterBucket,
+    AlterField,
     CreateIndex,
     CreateTable,
     DataMigration,
@@ -760,6 +761,92 @@ class TestRemedyByCaller:
         error = _raise(_err("boom"), in_migration=False)
         assert type(error) is MigrationStatementError
         assert str(error) == f"Migration failed at Alter field tags on book: boom\nSQL: {SQL.strip()}"
+
+
+class _RefusingClient(_FakeClient):
+    """Answers every ``ALTER FIELD`` with the given per-statement ``ERR`` text."""
+
+    def __init__(self, refusal: str, applied: list[str] | None = None) -> None:
+        super().__init__(applied)
+        self.refusal = refusal
+
+    async def query(self, sql: str, variables: dict[str, Any] | None = None) -> Any:
+        if sql.startswith("ALTER FIELD"):
+            self.queries.append(sql)
+            return _err(self.refusal)
+        return await super().query(sql, variables)
+
+
+class TestRollbackRaisesTheNamedError:
+    """``rollback()`` raises the statement error itself, not a ``RuntimeError`` wrapping it.
+
+    The rollback of a widening is the typical level-4 refusal (``array<string | int>``
+    back to ``array<string>``), so ``except SchemaChangeRefusedError`` must see it.
+    """
+
+    @staticmethod
+    def _write_widening(migrations_dir: Path) -> tuple[str, str]:
+        generator = MigrationGenerator(migrations_dir)
+        first = generator.generate(name="create_book", operations=[CreateTable(name="book")]).stem
+        second = generator.generate(
+            name="widen_tags",
+            operations=[AlterField(table="book", name="tags", field_type="array<string | int>", previous_type="array<string>")],
+            dependencies=[first],
+        ).stem
+        return first, second
+
+    @staticmethod
+    def _install(monkeypatch: pytest.MonkeyPatch, client: _FakeClient) -> None:
+        async def get_client(cls: Any = None, *args: Any, **kwargs: Any) -> _FakeClient:
+            return client
+
+        monkeypatch.setattr(SurrealDBConnectionManager, "get_client", classmethod(get_client))
+
+    async def test_level_refusal_is_schema_change_refused_error(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        first, second = self._write_widening(tmp_path)
+        refusal = "Cannot change field `tags` of table `book`" + NARROWING_TAIL
+        client = _RefusingClient(refusal, applied=[first, second])
+        self._install(monkeypatch, client)
+
+        with pytest.raises(SchemaChangeRefusedError) as exc:
+            await MigrationExecutor(tmp_path).rollback(first)
+
+        error = exc.value
+        assert isinstance(error, RuntimeError)  # `except RuntimeError` keeps catching it
+        assert (error.table, error.field, error.level, error.reason) == ("book", "tags", 4, "narrowing")
+        assert error.server_message == refusal
+        assert str(error).startswith(f"Rollback failed for migration {second}: SurrealDB refused to change field")
+        assert client.applied == [first, second]  # not un-recorded
+
+    async def test_other_statement_error_is_migration_statement_error(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        first, second = self._write_widening(tmp_path)
+        client = _RefusingClient("boom", applied=[first, second])
+        self._install(monkeypatch, client)
+
+        with pytest.raises(MigrationStatementError) as exc:
+            await MigrationExecutor(tmp_path).rollback(first)
+
+        assert type(exc.value) is MigrationStatementError
+        assert str(exc.value).startswith(f"Rollback failed for migration {second}: boom\nSQL: ALTER FIELD tags ON book")
+
+    async def test_rpc_failure_is_still_wrapped(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        first, second = self._write_widening(tmp_path)
+
+        class _Broken(_FakeClient):
+            async def query(self, sql: str, variables: dict[str, Any] | None = None) -> Any:
+                if sql.startswith("ALTER FIELD"):
+                    raise ConnectionError("socket closed")
+                return await super().query(sql, variables)
+
+        self._install(monkeypatch, _Broken([first, second]))
+
+        with pytest.raises(RuntimeError, match=f"^Rollback failed for migration {second}: socket closed$") as exc:
+            await MigrationExecutor(tmp_path).rollback(first)
+
+        assert type(exc.value) is RuntimeError
+        assert isinstance(exc.value.__cause__, ConnectionError)
 
 
 # --------------------------------------------------------------------------- #

@@ -503,6 +503,14 @@ class MigrationExecutor:
                     try:
                         response = await client.query(sql)
                         _check_statements(response, sql, f"Rollback failed for migration {name}")
+                    except MigrationStatementError as e:
+                        # Raised as is, like migrate() does. Wrapping it in a plain
+                        # RuntimeError hid SchemaChangeRefusedError (the rollback of
+                        # a widening is its typical case) from an `except` on it.
+                        # Its message already names the migration, and it is
+                        # still a RuntimeError.
+                        logger.error(f"Rollback failed for migration {name}, SQL: {sql[:200]}... Error: {e}")
+                        raise
                     except Exception as e:
                         logger.error(f"Rollback failed for migration {name}, SQL: {sql[:200]}... Error: {e}")
                         raise RuntimeError(f"Rollback failed for migration {name}: {e}") from e
