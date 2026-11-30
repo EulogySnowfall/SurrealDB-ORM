@@ -58,6 +58,12 @@ integration half can run each of them on the pin. ``docs/orm.md``,
 ``docs/migrations.md``, ``docs/sdk.md`` and the ``FieldPath`` /
 ``_render_element_types()`` docstrings state the 4.x behaviour.
 
+Notebooks (#590, #660)
+----------------------
+Notebooks 00, 02, 13, 15 and 18 carry their SurrealDB 4.x section and are
+committed without outputs; notebook 15's ``User`` declares the ``signup_fields``
+its ``signup()`` call needs. Running them is ``test-dbs.sh notebooks``.
+
 The live-server half is ``tests/test_v040_integration.py``.
 """
 
@@ -65,6 +71,7 @@ import ast
 import copy
 import dataclasses
 import inspect
+import json
 import pickle
 import re
 import textwrap
@@ -1147,3 +1154,88 @@ class TestDocstrings4x:
         ):
             assert phrase in doc, phrase
         assert "does not: it leaves ``tags.*`` at ``string``" not in (_render_element_types.__doc__ or "")
+
+
+# --------------------------------------------------------------------------- #
+# Notebooks (#590, #660)
+# --------------------------------------------------------------------------- #
+
+#: The thematic notebooks that gained a SurrealDB 4.x section (D11), with phrases each must hold.
+NOTEBOOKS_4X: dict[str, tuple[str, ...]] = {
+    "00_setup.ipynb": ("SurrealDB 4.x", "surrealdb/surrealdb:v4.0.1 start --user root --pass root memory"),
+    "02_queries_filters.ipynb": ("QueryLogger", "ORDER BY id LIMIT 1", "order_by()", "relation manager's `first()`"),
+    "13_migrations_schema.ipynb": (
+        "state.compatibility",
+        "except SchemaChangeRefusedError",
+        "exc.reason",
+        "MIGRATE EXISTING ROWS",
+        "FALLBACK",
+        "RawSQL(",
+        "combines UNIQUE and FULLTEXT",
+        "REMOVE TABLE IF EXISTS nb13_book;",
+    ),
+    "15_surrealdb3_features.ipynb": ('signup_fields=["name"]',),
+    "18_file_storage.ipynb": ("SurrealDB 4.x", "BACKEND 'global://'", "info.etag"),
+}
+
+
+def _notebook(name: str) -> dict[str, Any]:
+    data: dict[str, Any] = json.loads((REPO / "examples" / name).read_text(encoding="utf-8"))
+    return data
+
+
+def _cell_text(cell: dict[str, Any]) -> str:
+    source = cell["source"]
+    return source if isinstance(source, str) else "".join(source)
+
+
+class TestNotebooks4x:
+    """AC 11: the thematic notebooks carry their 4.x section, committed without outputs; #660 is fixed."""
+
+    @pytest.mark.parametrize("name", sorted(NOTEBOOKS_4X))
+    def test_committed_without_outputs(self, name: str) -> None:
+        for cell in _notebook(name)["cells"]:
+            if cell["cell_type"] == "code":
+                assert (cell["outputs"], cell["execution_count"]) == ([], None), (name, cell["id"])
+
+    @pytest.mark.parametrize("name", sorted(NOTEBOOKS_4X))
+    def test_code_cells_parse_with_top_level_await(self, name: str) -> None:
+        flags = ast.PyCF_ONLY_AST | ast.PyCF_ALLOW_TOP_LEVEL_AWAIT
+        for cell in _notebook(name)["cells"]:
+            if cell["cell_type"] == "code":
+                compile(_cell_text(cell), f"<{name} {cell['id']}>", "exec", flags=flags)
+
+    @pytest.mark.parametrize("name", sorted(NOTEBOOKS_4X))
+    def test_holds_its_4x_section(self, name: str) -> None:
+        text = "".join(_cell_text(cell) for cell in _notebook(name)["cells"])
+        assert [p for p in NOTEBOOKS_4X[name] if p not in text] == []
+
+    def test_no_server_command_carries_the_3x_files_flag(self) -> None:
+        # A 4.x server does not start with --allow-experimental=files; only prose may name it.
+        for name in NOTEBOOKS_4X:
+            for cell in _notebook(name)["cells"]:
+                for line in _cell_text(cell).splitlines():
+                    if "docker " in line or "surreal start" in line:
+                        assert "--allow-experimental" not in line, (name, cell["id"], line)
+
+    def test_notebook_15_signup_keywords_are_in_the_signup_set(self) -> None:
+        """#660: every keyword ``User.signup()`` gets is the identifier, the password or a declared sign-up field."""
+        flags = ast.PyCF_ONLY_AST | ast.PyCF_ALLOW_TOP_LEVEL_AWAIT
+        declared: set[str] = set()
+        passed: set[str] = set()
+        for cell in _notebook("15_surrealdb3_features.ipynb")["cells"]:
+            if cell["cell_type"] != "code":
+                continue
+            for node in ast.walk(compile(_cell_text(cell), "<cell>", "exec", flags=flags)):
+                if isinstance(node, ast.keyword) and node.arg == "signup_fields":
+                    declared |= set(ast.literal_eval(node.value))
+                if (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "signup"
+                    and isinstance(node.func.value, ast.Name)
+                    and node.func.value.id == "User"
+                ):
+                    passed |= {keyword.arg for keyword in node.keywords if keyword.arg is not None}
+        assert passed, "notebook 15 calls User.signup()"
+        assert passed - {"email", "password"} <= declared
