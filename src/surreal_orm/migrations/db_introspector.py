@@ -80,7 +80,9 @@ class DatabaseIntrospector:
         Returns:
             SchemaState containing all tables, fields, indexes, and
             access definitions found in the live database. Its ``buckets``
-            is always a dict (empty when the database has none).
+            is always a dict (empty when the database has none), and its
+            ``compatibility`` is the level ``INFO FOR DB`` reports (``None``
+            when absent or not an integer).
         """
         conn = await self._get_connection()
         # A database state lists every bucket: ``{}`` means none, never "unknown"
@@ -91,6 +93,11 @@ class DatabaseIntrospector:
         db_info = await self._query_info(conn, "INFO FOR DB")
         if db_info is None:
             return state
+
+        # Compatibility level (SurrealDB 4.x); ``bool`` is an ``int`` subclass, not a level
+        level = db_info.get("compatibility")
+        if isinstance(level, int) and not isinstance(level, bool):
+            state.compatibility = level
 
         # File storage buckets (experimental ``files`` capability)
         buckets_info = db_info.get("buckets", {})

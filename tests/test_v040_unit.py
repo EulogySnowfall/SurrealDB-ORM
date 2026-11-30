@@ -28,6 +28,8 @@ SCHEMAFULL table when the new definition narrows the old one or does not accept
 ``MigrationStatementError``) for that refusal, with the table and field read
 back from the server's text (escaped names unescaped), the level and a reason;
 the remedy depends on the caller (a migration, or ``define_table()``).
+``DatabaseIntrospector`` reads the level from ``INFO FOR DB`` into
+``SchemaState.compatibility``, which equality and ``diff()`` ignore.
 
 The live-server half is ``tests/test_v040_integration.py``.
 """
@@ -44,6 +46,7 @@ import pytest
 from src.surreal_orm import BaseSurrealModel, Count, SurrealConfigDict
 from src.surreal_orm.connection_manager import SurrealDBConnectionManager
 from src.surreal_orm.migrations.constants import MIGRATIONS_TABLE
+from src.surreal_orm.migrations.db_introspector import DatabaseIntrospector
 from src.surreal_orm.migrations.executor import (
     MigrationExecutor,
     MigrationStatementError,
@@ -54,6 +57,7 @@ from src.surreal_orm.migrations.executor import (
 from src.surreal_orm.migrations.generator import MigrationGenerator
 from src.surreal_orm.migrations.migration import Migration
 from src.surreal_orm.migrations.operations import CreateIndex, CreateTable, DataMigration, Operation
+from src.surreal_orm.migrations.state import SchemaState
 from src.surreal_sdk.types import QueryResponse, QueryResult, ResponseStatus
 
 # --------------------------------------------------------------------------- #
@@ -705,3 +709,67 @@ class TestRemedyByCaller:
         error = _raise(_err("boom"), in_migration=False)
         assert type(error) is MigrationStatementError
         assert str(error) == f"Migration failed at Alter field tags on book: boom\nSQL: {SQL.strip()}"
+
+
+# --------------------------------------------------------------------------- #
+# SchemaState.compatibility (#584, U-S1)
+# --------------------------------------------------------------------------- #
+
+
+class _InfoClient:
+    """Answers ``INFO FOR DB`` with ``db_info``; any other query gets an empty response."""
+
+    def __init__(self, db_info: dict[str, Any]) -> None:
+        self.db_info = db_info
+
+    async def query(self, sql: str, variables: dict[str, Any] | None = None) -> QueryResponse:
+        if sql.strip().rstrip(";") == "INFO FOR DB":
+            return QueryResponse(results=[QueryResult(status=ResponseStatus.OK, result=self.db_info)])
+        return QueryResponse(results=[])
+
+
+async def _introspected_level(db_info: dict[str, Any]) -> int | None:
+    conn: Any = _InfoClient(db_info)
+    return (await DatabaseIntrospector(connection=conn).introspect()).compatibility
+
+
+class TestSchemaStateCompatibility:
+    """U-S1: the level is read from ``INFO FOR DB`` and never compared."""
+
+    def test_default_is_none(self) -> None:
+        assert SchemaState().compatibility is None
+
+    def test_not_compared(self) -> None:
+        assert SchemaState(compatibility=4) == SchemaState()
+        assert SchemaState(compatibility=4) == SchemaState(compatibility=3)
+
+    def test_clone_carries_it(self) -> None:
+        assert SchemaState(compatibility=3).clone().compatibility == 3
+
+    def test_diff_ignores_it(self) -> None:
+        assert SchemaState(compatibility=3).diff(SchemaState(compatibility=4)) == []
+
+    @pytest.mark.parametrize("level", [4, 3])
+    async def test_read_from_info_for_db(self, level: int) -> None:
+        assert await _introspected_level({"compatibility": level, "tables": {}}) == level
+
+    async def test_read_without_tables(self) -> None:
+        """Set before the early return of a database reporting no ``tables`` dict."""
+        assert await _introspected_level({"compatibility": 4}) == 4
+
+    @pytest.mark.parametrize(
+        "db_info",
+        [{"tables": {}}, {"compatibility": True, "tables": {}}, {"compatibility": "4", "tables": {}}],
+        ids=["missing", "bool", "str"],
+    )
+    async def test_anything_but_an_int_is_none(self, db_info: dict[str, Any]) -> None:
+        assert await _introspected_level(db_info) is None
+
+    async def test_unreadable_info_is_none(self) -> None:
+        """``INFO FOR DB`` failing: the introspector logs it and returns an empty state."""
+
+        async def failing(sql: str, variables: dict[str, Any] | None = None) -> QueryResponse:
+            raise RuntimeError("down")
+
+        conn: Any = SimpleNamespace(query=failing)
+        assert (await DatabaseIntrospector(connection=conn).introspect()).compatibility is None

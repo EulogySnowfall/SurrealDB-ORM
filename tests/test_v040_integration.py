@@ -23,7 +23,8 @@ field whose type does not accept ``NONE``. The executor and ``define_table()``
 raise ``SchemaChangeRefusedError`` for that refusal; an empty table or a
 database at level 3 accepts the same statements, and a refusal that is not the
 compatibility-level one (``TYPE RELATION`` on a table holding records) stays a
-plain ``MigrationStatementError``.
+plain ``MigrationStatementError``. ``DatabaseIntrospector`` reads the level
+into ``SchemaState.compatibility``.
 
 The unit half is ``tests/test_v040_unit.py``.
 """
@@ -40,10 +41,12 @@ import pytest
 from src import surreal_orm
 from src.surreal_orm import BaseSurrealModel, SurrealConfigDict
 from src.surreal_orm.migrations.constants import MIGRATIONS_TABLE
+from src.surreal_orm.migrations.db_introspector import DatabaseIntrospector
 from src.surreal_orm.migrations.executor import MigrationExecutor, MigrationStatementError, SchemaChangeRefusedError
 from src.surreal_orm.migrations.generator import MigrationGenerator
 from src.surreal_orm.migrations.migration import Migration
 from src.surreal_orm.migrations.operations import AddField, AlterField, AlterTable, CreateIndex, CreateTable, Operation
+from src.surreal_orm.migrations.state import SchemaState
 from tests.conftest import SURREALDB_NAMESPACE, SURREALDB_PASS, SURREALDB_URL, SURREALDB_USER
 
 SURREALDB_DATABASE = "test_v040"
@@ -368,3 +371,18 @@ async def test_type_relation_refusal_stays_a_plain_statement_error() -> None:
     assert type(exc.value) is MigrationStatementError
     assert "Cannot make" in str(exc.value)
     assert "TYPE RELATION" in str(exc.value)
+
+
+@pytest.mark.integration
+async def test_introspection_reads_level_4() -> None:
+    """I-C5: a database created by SurrealDB 4.x is at level 4."""
+    assert (await DatabaseIntrospector().introspect()).compatibility == 4
+
+
+@pytest.mark.integration
+async def test_introspection_reads_level_3(level3_database: None) -> None:
+    """I-C5: ``v40_level3`` after ``ALTER DATABASE COMPATIBILITY 3``."""
+    state = await DatabaseIntrospector().introspect()
+
+    assert state.compatibility == 3
+    assert state == SchemaState(buckets={})

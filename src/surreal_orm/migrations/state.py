@@ -409,6 +409,12 @@ class SchemaState:
             buckets); a hand-built state opts in by setting a dict, which then
             lists every bucket (``{}``: none). Experimental: follows
             SurrealDB's experimental ``files`` capability.
+        compatibility: The database's compatibility level (``4`` for a
+            database created by SurrealDB 4.x, ``3`` for one upgraded from
+            3.x until ``ALTER DATABASE COMPATIBILITY 4``); ``None`` when not
+            read from a database. ``DatabaseIntrospector`` sets it from
+            ``INFO FOR DB``; it is informational only: equality and
+            ``diff()`` ignore it.
     """
 
     tables: dict[str, TableState] = field(default_factory=dict)
@@ -417,6 +423,7 @@ class SchemaState:
     apis: dict[str, "ApiState"] = field(default_factory=dict)
     graphql_config: "GraphQLConfigState | None" = None
     buckets: "dict[str, BucketState] | None" = None
+    compatibility: int | None = field(default=None, compare=False)
 
     def diff(self, target: "SchemaState") -> list["Operation"]:
         """
