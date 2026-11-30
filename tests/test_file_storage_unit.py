@@ -963,10 +963,10 @@ class TestBucketOperations:
         assert op.reversible is True
         assert op.describe() == "Define bucket avatars"
 
-    def test_define_bucket_without_backend_uses_the_global_bucket(self) -> None:
+    def test_define_bucket_without_backend_renders_the_global_bucket(self) -> None:
         from surreal_orm.migrations.operations import DefineBucket
 
-        assert DefineBucket("x").forwards() == "DEFINE BUCKET x;"
+        assert DefineBucket("x").forwards() == "DEFINE BUCKET x BACKEND 'global://';"
 
     def test_clause_order_is_the_servers(self) -> None:
         from surreal_orm.migrations.operations import DefineBucket
@@ -978,7 +978,7 @@ class TestBucketOperations:
     def test_keyword_permissions(self, given: str, rendered: str) -> None:
         from surreal_orm.migrations.operations import DefineBucket
 
-        assert DefineBucket("b", permissions=given).forwards() == f"DEFINE BUCKET b PERMISSIONS {rendered};"
+        assert DefineBucket("b", permissions=given).forwards() == f"DEFINE BUCKET b BACKEND 'global://' PERMISSIONS {rendered};"
 
     def test_backend_and_comment_go_through_surql_string(self) -> None:
         from surreal_orm.migrations.operations import DefineBucket
@@ -992,10 +992,10 @@ class TestBucketOperations:
     def test_name_rendered_bare_or_backticked(self, name: str, rendered: str) -> None:
         from surreal_orm.migrations.operations import AlterBucket, DefineBucket, RemoveBucket
 
-        assert DefineBucket(name).forwards() == f"DEFINE BUCKET {rendered};"
+        assert DefineBucket(name).forwards() == f"DEFINE BUCKET {rendered} BACKEND 'global://';"
         assert DefineBucket(name).backwards() == f"REMOVE BUCKET {rendered};"
         assert RemoveBucket(name).forwards() == f"REMOVE BUCKET {rendered};"
-        assert AlterBucket(name).forwards() == f"DEFINE BUCKET OVERWRITE {rendered};"
+        assert AlterBucket(name).forwards() == f"DEFINE BUCKET OVERWRITE {rendered} BACKEND 'global://';"
 
     def test_remove_bucket(self) -> None:
         from surreal_orm.migrations.operations import RemoveBucket
@@ -1037,7 +1037,7 @@ class TestBucketOperations:
         assert op.previous_backend is None
         assert op.previous_permissions == "FULL"
         assert op.reversible is True
-        assert op.backwards() == "DEFINE BUCKET OVERWRITE b PERMISSIONS FULL;"
+        assert op.backwards() == "DEFINE BUCKET OVERWRITE b BACKEND 'global://' PERMISSIONS FULL;"
 
     def test_define_bucket_from_state(self) -> None:
         from surreal_orm.migrations.operations import DefineBucket
@@ -1071,7 +1071,7 @@ class TestBucketOperations:
         from surreal_orm.migrations.operations import DefineBucket
 
         op = DefineBucket("b", permissions="whereabouts = true")
-        assert op.forwards() == "DEFINE BUCKET b PERMISSIONS WHERE whereabouts = true;"
+        assert op.forwards() == "DEFINE BUCKET b BACKEND 'global://' PERMISSIONS WHERE whereabouts = true;"
 
     @pytest.mark.parametrize("name", ["DefineBucket", "AlterBucket", "RemoveBucket", "BucketState"])
     def test_experimental_label(self, name: str) -> None:
@@ -1168,7 +1168,7 @@ class TestBucketMigrationFile:
         migration = namespace["migration"]
         assert migration.operations == operations
         assert [op.reversible for op in migration.operations] == [True, True, True, False]
-        assert migration.operations[2].backwards() == "DEFINE BUCKET OVERWRITE fsu_c PERMISSIONS FULL;"
+        assert migration.operations[2].backwards() == "DEFINE BUCKET OVERWRITE fsu_c BACKEND 'global://' PERMISSIONS FULL;"
 
 
 # ---------------------------------------------------------------------------

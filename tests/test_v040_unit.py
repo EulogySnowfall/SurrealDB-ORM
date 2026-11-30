@@ -31,6 +31,14 @@ the remedy depends on the caller (a migration, or ``define_table()``).
 ``DatabaseIntrospector`` reads the level from ``INFO FOR DB`` into
 ``SchemaState.compatibility``, which equality and ``diff()`` ignore.
 
+Buckets and the global bucket (#586)
+------------------------------------
+SurrealDB 4.x refuses a ``DEFINE BUCKET`` without a ``BACKEND`` clause.
+``backend=None`` keeps meaning the server's global bucket and renders
+``BACKEND 'global://'``; ``parse_define_bucket()`` reads that clause back as
+``None`` and ``BucketState`` equality treats ``'global://'`` as ``None``, so the
+render round-trips and a database read compares equal to a model state.
+
 The live-server half is ``tests/test_v040_integration.py``.
 """
 
@@ -47,6 +55,7 @@ from src.surreal_orm import BaseSurrealModel, Count, SurrealConfigDict
 from src.surreal_orm.connection_manager import SurrealDBConnectionManager
 from src.surreal_orm.migrations.constants import MIGRATIONS_TABLE
 from src.surreal_orm.migrations.db_introspector import DatabaseIntrospector
+from src.surreal_orm.migrations.define_parser import parse_define_bucket
 from src.surreal_orm.migrations.executor import (
     MigrationExecutor,
     MigrationStatementError,
@@ -56,8 +65,15 @@ from src.surreal_orm.migrations.executor import (
 )
 from src.surreal_orm.migrations.generator import MigrationGenerator
 from src.surreal_orm.migrations.migration import Migration
-from src.surreal_orm.migrations.operations import CreateIndex, CreateTable, DataMigration, Operation
-from src.surreal_orm.migrations.state import SchemaState
+from src.surreal_orm.migrations.operations import (
+    AlterBucket,
+    CreateIndex,
+    CreateTable,
+    DataMigration,
+    DefineBucket,
+    Operation,
+)
+from src.surreal_orm.migrations.state import BucketState, SchemaState, normalize_bucket_backend
 from src.surreal_sdk.types import QueryResponse, QueryResult, ResponseStatus
 
 # --------------------------------------------------------------------------- #
@@ -773,3 +789,83 @@ class TestSchemaStateCompatibility:
 
         conn: Any = SimpleNamespace(query=failing)
         assert (await DatabaseIntrospector(connection=conn).introspect()).compatibility is None
+
+
+# --------------------------------------------------------------------------- #
+# Buckets: backend=None is BACKEND 'global://' (#586)
+# --------------------------------------------------------------------------- #
+
+
+class TestGlobalBucketRender:
+    """U-B1: 4.x refuses a ``DEFINE BUCKET`` without ``BACKEND``; ``None`` names the global bucket."""
+
+    def test_define_bucket(self) -> None:
+        """C-5."""
+        assert DefineBucket("b").forwards() == "DEFINE BUCKET b BACKEND 'global://';"
+
+    def test_alter_bucket_backwards_to_the_global_bucket(self) -> None:
+        """C-6: the permission clause renders as before."""
+        op = AlterBucket("b", backend=None, previous_backend=None, previous_permissions="FULL")
+        assert op.backwards() == "DEFINE BUCKET OVERWRITE b BACKEND 'global://' PERMISSIONS FULL;"
+
+    def test_alter_bucket_forwards_to_the_global_bucket(self) -> None:
+        op = AlterBucket("b", backend=None, previous_backend="memory", previous_permissions="FULL")
+        assert op.forwards() == "DEFINE BUCKET OVERWRITE b BACKEND 'global://';"
+        assert op.backwards() == "DEFINE BUCKET OVERWRITE b BACKEND 'memory' PERMISSIONS FULL;"
+
+    def test_clause_order_with_the_global_bucket(self) -> None:
+        op = DefineBucket("b", readonly=True, permissions="NONE", comment="c")
+        assert op.forwards() == "DEFINE BUCKET b READONLY BACKEND 'global://' PERMISSIONS NONE COMMENT 'c';"
+
+    def test_an_explicit_backend_is_unchanged(self) -> None:
+        assert DefineBucket("b", backend="memory").forwards() == "DEFINE BUCKET b BACKEND 'memory';"
+
+
+class TestGlobalBucketReadBack:
+    """U-B2: ``'global://'`` reads and compares as ``None``."""
+
+    @pytest.mark.parametrize(
+        ("backend", "expected"),
+        [("global://", None), (None, None), ("memory", "memory"), ("file:/srv", "file:/srv"), ("GLOBAL://", "GLOBAL://")],
+    )
+    def test_normalize_bucket_backend(self, backend: str | None, expected: str | None) -> None:
+        assert normalize_bucket_backend(backend) == expected
+
+    @pytest.mark.parametrize(
+        "statement",
+        [
+            "DEFINE BUCKET b BACKEND 'global://' PERMISSIONS FULL",
+            'DEFINE BUCKET b BACKEND "global://"',
+            "DEFINE BUCKET OVERWRITE b BACKEND 'global://';",
+        ],
+    )
+    def test_parser_reads_none(self, statement: str) -> None:
+        assert parse_define_bucket(statement).backend is None
+
+    def test_parser_keeps_another_backend(self) -> None:
+        assert parse_define_bucket("DEFINE BUCKET b BACKEND 'memory'").backend == "memory"
+
+    def test_equality(self) -> None:
+        assert BucketState(name="b", backend="global://") == BucketState(name="b")
+        assert BucketState(name="b") == BucketState(name="b", backend="global://")
+        assert BucketState(name="b", backend="global://") != BucketState(name="b", backend="memory")
+
+    def test_diff_proposes_nothing_for_the_reported_global_bucket(self) -> None:
+        """A database read (``'global://'`` as written by hand) against a model state (``None``)."""
+        current = SchemaState(buckets={"b": BucketState(name="b", backend="global://")})
+        target = SchemaState(buckets={"b": BucketState(name="b")})
+        assert current.diff(target) == []
+
+    @pytest.mark.parametrize(
+        "state",
+        [
+            BucketState(name="b"),
+            BucketState(name="b", readonly=True, permissions="NONE", comment="it's"),
+            BucketState(name="my-b", permissions="$action INSIDE ['get', 'head']"),
+        ],
+    )
+    def test_round_trip(self, state: BucketState) -> None:
+        assert parse_define_bucket(DefineBucket.from_bucket_state(state).forwards()) == state
+        assert parse_define_bucket(DefineBucket.from_bucket_state(state).forwards()).backend is None
+        altered = AlterBucket.from_bucket_states(BucketState(name=state.name, backend="memory"), state)
+        assert parse_define_bucket(altered.forwards()) == state

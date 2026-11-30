@@ -210,6 +210,28 @@ def normalize_bucket_permissions(permissions: str | None) -> str:
     return text.upper() if text.upper() in BUCKET_PERMISSION_KEYWORDS else text
 
 
+#: The backend string that names the server's global bucket (SurrealDB 4.x).
+GLOBAL_BUCKET_BACKEND = "global://"
+
+
+def normalize_bucket_backend(backend: str | None) -> str | None:
+    """
+    Read a bucket's backend the way the ORM stores it.
+
+    ``None`` is the server's global bucket, which SurrealDB 4.x requires to be
+    written ``BACKEND 'global://'``; that string reads back as ``None`` so a
+    bucket defined with ``backend=None`` equals what ``INFO FOR DB`` reports
+    for it. Anything else is kept as given.
+
+    Args:
+        backend: Backend string, or ``None``
+
+    Returns:
+        ``None`` for the global bucket, else *backend* unchanged
+    """
+    return None if backend == GLOBAL_BUCKET_BACKEND else backend
+
+
 @dataclass
 class BucketState:
     """
@@ -221,7 +243,7 @@ class BucketState:
     Equality reads ``None`` permissions as ``"FULL"`` (the server's default)
     and the keywords case-insensitively, so a bucket defined without a
     ``PERMISSIONS`` clause equals the ``PERMISSIONS FULL`` the server reports
-    for it. An expression is compared as text: write it as ``INFO FOR DB``
+    for it; a ``'global://'`` backend equals ``None`` (the global bucket). An expression is compared as text: write it as ``INFO FOR DB``
     prints it, or the diff proposes an ``AlterBucket`` on every run.
 
     Attributes:
@@ -245,7 +267,7 @@ class BucketState:
             return False
         return (
             self.name == other.name
-            and self.backend == other.backend
+            and normalize_bucket_backend(self.backend) == normalize_bucket_backend(other.backend)
             and self.readonly == other.readonly
             and normalize_bucket_permissions(self.permissions) == normalize_bucket_permissions(other.permissions)
             and self.comment == other.comment

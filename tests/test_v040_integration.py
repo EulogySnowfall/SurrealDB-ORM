@@ -26,6 +26,13 @@ compatibility-level one (``TYPE RELATION`` on a table holding records) stays a
 plain ``MigrationStatementError``. ``DatabaseIntrospector`` reads the level
 into ``SchemaState.compatibility``.
 
+Buckets and the global bucket (#586)
+------------------------------------
+SurrealDB 4.x refuses a ``DEFINE BUCKET`` without ``BACKEND`` (``needs a
+BACKEND``). ``DefineBucket(backend=None)`` renders ``BACKEND 'global://'``,
+which parses: a server started without ``SURREAL_GLOBAL_BUCKET`` (the test
+servers) refuses it because no global bucket is configured.
+
 The unit half is ``tests/test_v040_unit.py``.
 """
 
@@ -45,7 +52,15 @@ from src.surreal_orm.migrations.db_introspector import DatabaseIntrospector
 from src.surreal_orm.migrations.executor import MigrationExecutor, MigrationStatementError, SchemaChangeRefusedError
 from src.surreal_orm.migrations.generator import MigrationGenerator
 from src.surreal_orm.migrations.migration import Migration
-from src.surreal_orm.migrations.operations import AddField, AlterField, AlterTable, CreateIndex, CreateTable, Operation
+from src.surreal_orm.migrations.operations import (
+    AddField,
+    AlterField,
+    AlterTable,
+    CreateIndex,
+    CreateTable,
+    DefineBucket,
+    Operation,
+)
 from src.surreal_orm.migrations.state import SchemaState
 from tests.conftest import SURREALDB_NAMESPACE, SURREALDB_PASS, SURREALDB_URL, SURREALDB_USER
 
@@ -386,3 +401,24 @@ async def test_introspection_reads_level_3(level3_database: None) -> None:
 
     assert state.compatibility == 3
     assert state == SchemaState(buckets={})
+
+
+# --------------------------------------------------------------------------- #
+# Buckets: backend=None is BACKEND 'global://' (#586)
+# --------------------------------------------------------------------------- #
+
+GLOBAL_BUCKET = "v40_global"
+
+
+@pytest.mark.integration
+async def test_the_global_bucket_statement_parses_and_names_the_missing_configuration() -> None:
+    """I-B1: no ``SURREAL_GLOBAL_BUCKET`` on the test server, so the server says so (not ``needs a BACKEND``)."""
+    try:
+        with pytest.raises(MigrationStatementError) as exc:
+            await _migrate(DefineBucket(GLOBAL_BUCKET))
+
+        assert "No global bucket has been configured" in str(exc.value)
+        assert "needs a BACKEND" not in str(exc.value)
+        assert f"DEFINE BUCKET {GLOBAL_BUCKET} BACKEND 'global://';" in str(exc.value)
+    finally:
+        await _ok(f"REMOVE BUCKET IF EXISTS {GLOBAL_BUCKET};")

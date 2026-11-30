@@ -17,7 +17,12 @@ from ..fields.relation import on_delete_to_surql
 from ..surreal_function import SurrealFunc
 from ..types import FieldType
 from ..utils import escape_record_id, surql_string
-from .state import BUCKET_PERMISSION_KEYWORDS, BucketState, normalize_bucket_permissions
+from .state import (
+    BUCKET_PERMISSION_KEYWORDS,
+    GLOBAL_BUCKET_BACKEND,
+    BucketState,
+    normalize_bucket_permissions,
+)
 
 if TYPE_CHECKING:
     from .state import FieldState, TableState
@@ -1849,6 +1854,8 @@ def _render_define_bucket(
     Clauses come in the server's canonical order — ``READONLY BACKEND
     PERMISSIONS COMMENT`` — which is also how ``INFO FOR DB`` reports them.
     ``permissions=None`` renders no clause, which the server reads as ``FULL``.
+    ``backend=None`` renders ``BACKEND 'global://'``: SurrealDB 4.x requires a
+    ``BACKEND`` clause and names its global bucket that way.
 
     Args:
         name: Bucket name
@@ -1867,8 +1874,8 @@ def _render_define_bucket(
     parts.append(_render_bucket_name(name))
     if readonly:
         parts.append("READONLY")
-    if backend is not None:
-        parts.append(f"BACKEND {surql_string(backend)}")
+    # SurrealDB 4.x refuses a DEFINE BUCKET without BACKEND; None is the global bucket
+    parts.append(f"BACKEND {surql_string(GLOBAL_BUCKET_BACKEND if backend is None else backend)}")
     if permissions is not None:
         rule = normalize_bucket_permissions(permissions)
         parts.append(f"PERMISSIONS {rule}" if rule in BUCKET_PERMISSION_KEYWORDS else f"PERMISSIONS WHERE {rule}")
