@@ -30,16 +30,31 @@
 
 | Branch | SurrealDB  | ORM Version | Status                                                     |
 | ------ | ---------- | ----------- | ---------------------------------------------------------- |
-| `main` | **3.3.5**  | 0.39.x      | Active development                                         |
+| `main` | **3.3.5**  | 0.40.0 next | Active development — moves to SurrealDB 4.x with 0.40.0    |
+| `v3`   | **3.3.5**  | 0.39.x      | SurrealDB 3.x — bug and security fixes only                |
 | `v2`   | **2.7.0**  | 0.21.x      | Unmaintained from 0.39.0 — use [SurrealDB-ORM-lite][lite]  |
 
 [lite]: https://github.com/EulogySnowfall/SurrealDB-ORM-lite
 
-**Coming next:** `main` moves to **SurrealDB 4.x with 0.40.0**. SurrealDB 3.x support continues on a new permanent
-`v3` branch, cut from `main` right after 0.39.0, which receives 3.x updates (bug and security fixes only, the policy
-`v2` had). The `v2` line (SurrealDB 2.x) is no longer maintained from 0.39.0; 0.21.62 is its last release.
+**SurrealDB 3.x:** the 0.39.x series is released from the permanent `v3` branch (from 0.39.10), which receives bug and
+security fixes only, the policy `v2` had. `main` moves to **SurrealDB 4.x with 0.40.0**. The `v2` line (SurrealDB 2.x)
+is no longer maintained from 0.39.0; 0.21.62 is its last release.
 
 ---
+
+## What's New in 0.39.10
+
+**Patch release — the first from the `v3` branch** (SurrealDB 3.x, bug and security fixes only). One fix, no new public
+API, SurrealDB pin unchanged (3.3.5):
+
+- **`raw_query(..., inline_dicts=True)` inlines a `NamedTuple` as a JSON array**
+  ([#693](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/693)). It used to raise `TypeError` for a
+  `NamedTuple` with required fields and to produce a different value when every field has a default. Plain tuples and
+  lists are unchanged. Binding a `NamedTuple` through the CBOR encoder (query parameters, record content) still raises
+  `TypeError` on 0.39.x ([#661](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/661), fixed on `main`).
+- **Dev-only:** the lock file resolves `tornado` 6.6.1 (GHSA-5cjw-f85j-cv6r); not a runtime dependency.
+
+See [CHANGELOG.md](CHANGELOG.md) for the full notes.
 
 ## What's New in 0.39.9
 
