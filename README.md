@@ -1,21 +1,18 @@
-# SurrealDB-ORM (V2 LTS - SurrealDB 2.X)
+# SurrealDB-ORM (v2 — SurrealDB 2.X, unmaintained)
 
 ![Python](https://img.shields.io/badge/python-3.12%2B-blue)
 ![CI](https://github.com/EulogySnowfall/SurrealDB-ORM/actions/workflows/ci.yml/badge.svg?branch=v2)
 [![codecov](https://codecov.io/gh/EulogySnowfall/SurrealDB-ORM/graph/badge.svg?token=XUONTG2M6Z)](https://codecov.io/gh/EulogySnowfall/SurrealDB-ORM)
 ![GitHub License](https://img.shields.io/github/license/EulogySnowfall/SurrealDB-ORM)
 
-> **V2 LTS Branch** - Maintenance-only for SurrealDB 2.X compatibility, until SurrealDB-ORM 0.39.0 is released. For SurrealDB 3.X, see the [`main` branch](https://github.com/EulogySnowfall/SurrealDB-ORM/tree/main).
-
-<!-- -->
-
-> [!WARNING]
-> **No longer maintained once SurrealDB-ORM 0.39.0 is released.** This `v2` line (0.21.x,
-> SurrealDB 2.x) has been deprecated since 0.21.0 in favor of
-> **[SurrealDB-ORM-lite](https://github.com/EulogySnowfall/SurrealDB-ORM-lite)**, which
-> supports **SurrealDB 2.x** on top of the official **SurrealDB Python SDK v2**. When
-> SurrealDB-ORM 0.39.0 is released, this branch stops receiving security and bug fixes and
-> 0.21.x is unsupported. Users of SurrealDB 2.x should move to SurrealDB-ORM-lite.
+> [!CAUTION]
+> **This `v2` line (0.21.x, SurrealDB 2.x) is no longer maintained.** It ended with
+> **0.21.62**, the last release, when SurrealDB-ORM 0.39.0 shipped. It receives no further
+> security or bug fixes, and 0.21.x is unsupported. **Users of SurrealDB 2.x should move to
+> [SurrealDB-ORM-lite](https://github.com/EulogySnowfall/SurrealDB-ORM-lite)**, which
+> supports SurrealDB 2.x on top of the official SurrealDB Python SDK v2. The branch is kept
+> as is for anyone who wants to fork it. For SurrealDB 3.x and later, see the
+> [`main` branch](https://github.com/EulogySnowfall/SurrealDB-ORM/tree/main).
 
 **SurrealDB-ORM** is a Django-style ORM for [SurrealDB](https://surrealdb.com/) with async support, Pydantic validation, and JWT authentication.
 
@@ -27,18 +24,16 @@
 
 | Branch                                                                        | SurrealDB Version | Status                     | Version |
 | ----------------------------------------------------------------------------- | ----------------- | -------------------------- | ------- |
-| [`main`](https://github.com/EulogySnowfall/SurrealDB-ORM/tree/main)           | 3.X               | Active development         | 0.3y.x  |
-| [`v2`](https://github.com/EulogySnowfall/SurrealDB-ORM/tree/v2) (this branch) | 2.X               | Unmaintained after 0.39.0¹ | 0.2y.x  |
+| [`main`](https://github.com/EulogySnowfall/SurrealDB-ORM/tree/main)           | 3.X and later     | Active development         | 0.3y.x+ |
+| [`v2`](https://github.com/EulogySnowfall/SurrealDB-ORM/tree/v2) (this branch) | 2.X               | **Unmaintained**¹          | 0.21.x  |
 
-> ¹ Deprecated since 0.21.0 and no longer maintained once SurrealDB-ORM 0.39.0 is released — see the notice above. SurrealDB 2.x users: use [SurrealDB-ORM-lite](https://github.com/EulogySnowfall/SurrealDB-ORM-lite).
+> ¹ Deprecated since 0.21.0; ended with 0.21.62 when SurrealDB-ORM 0.39.0 shipped — see the notice above. SurrealDB 2.x users: use [SurrealDB-ORM-lite](https://github.com/EulogySnowfall/SurrealDB-ORM-lite).
 
-### V2 LTS Policy
+### v2 status
 
-- **No new features** are developed on this branch
-- **Security vulnerabilities** and **bug fixes** are maintained until SurrealDB-ORM 0.39.0 is released, then the line stops
-- Until SurrealDB-ORM 0.39.0 is released, **SurrealDB 2.X compatibility updates** are automatically monitored and applied
-- Until SurrealDB-ORM 0.39.0 is released, a daily workflow checks for new SurrealDB 2.X releases (< 3.0), runs integration tests, and auto-creates PRs
-- Until SurrealDB-ORM 0.39.0 is released, security patches trigger automatic version bumps and PyPI releases
+- **No further releases**: 0.21.62 is the last one
+- **No security or bug fixes**, and no SurrealDB 2.X compatibility updates: the monitoring and release automation for this line is stopped
+- Report issues and vulnerabilities affecting SurrealDB 2.x to [SurrealDB-ORM-lite](https://github.com/EulogySnowfall/SurrealDB-ORM-lite)
 
 ### SurrealDB Compatibility
 
