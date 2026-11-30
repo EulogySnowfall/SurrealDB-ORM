@@ -907,6 +907,15 @@ class Operation(ABC):
         """Human-readable description of the operation."""
         return f"{self.__class__.__name__}"
 
+    def _check_forwards(self) -> None:
+        """Raise if ``forwards()`` would emit a statement the supported server refuses.
+
+        Called by ``forwards()`` and by ``MigrationExecutor.migrate()`` /
+        ``upgrade()`` before their first statement; never by ``backwards()``.
+        A no-op here.
+        """
+        return None
+
 
 @dataclass
 class CreateTable(Operation):
@@ -1384,6 +1393,12 @@ class CreateIndex(Operation):
 
     Supports standard, unique, full-text search (BM25), and vector (HNSW) indexes.
 
+    One kind per index (UNIQUE, FULLTEXT or HNSW); ``forwards()`` raises
+    ``ValueError`` otherwise. SurrealDB 4.x refuses a ``DEFINE INDEX`` that
+    combines them (3.x stored only one). Construction does not check, so a
+    migration file holding such an operation still imports, lists and rolls
+    back (its ``backwards()`` is a plain ``REMOVE INDEX``).
+
     Example:
         # Unique index
         CreateIndex(table="users", name="email_idx", fields=["email"], unique=True)
@@ -1422,7 +1437,31 @@ class CreateIndex(Operation):
     concurrently: bool = False
     comment: str | None = None
 
+    def _check_forwards(self) -> None:
+        """Raise ``ValueError`` when more than one index kind is set.
+
+        The kinds are ``UNIQUE`` (``unique``), ``FULLTEXT``
+        (``search_analyzer``) and ``HNSW`` (``hnsw``). Parameters that only
+        apply to an unset kind (``bm25`` without ``search_analyzer``) are
+        ignored by ``forwards()`` and not checked here.
+        """
+        kinds = [
+            kind
+            for kind, enabled in (
+                ("UNIQUE", self.unique),
+                ("FULLTEXT", bool(self.search_analyzer)),
+                ("HNSW", self.hnsw),
+            )
+            if enabled
+        ]
+        if len(kinds) > 1:
+            raise ValueError(
+                f"CreateIndex {self.name!r} on {self.table!r} combines {' and '.join(kinds)}: "
+                "SurrealDB 4.x accepts one index kind per DEFINE INDEX. Define one index per kind."
+            )
+
     def forwards(self) -> str:
+        self._check_forwards()
         fields_str = ", ".join(self.fields)
         parts = [f"DEFINE INDEX {self.name} ON {self.table} FIELDS {fields_str}"]
 

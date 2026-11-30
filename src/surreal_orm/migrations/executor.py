@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 from ..connection_manager import SurrealDBConnectionManager
 from .constants import MIGRATIONS_TABLE
 from .migration import Migration, parse_migration_name
-from .operations import DataMigration
+from .operations import DataMigration, Operation
 
 if TYPE_CHECKING:
     pass
@@ -167,6 +167,11 @@ class MigrationExecutor:
 
         return migration  # type: ignore[no-any-return]
 
+    @staticmethod
+    def _operations_to_run(migration: Migration, schema_only: bool) -> list[Operation]:
+        """The operations ``migrate()`` runs for ``migration``: DDL only when ``schema_only``."""
+        return migration.schema_operations if schema_only else migration.operations
+
     def _sort_by_dependencies(self, migrations: list[Migration]) -> list[Migration]:
         """
         Topologically sort migrations by dependencies.
@@ -214,6 +219,12 @@ class MigrationExecutor:
 
         Returns:
             List of applied migration names
+
+        Raises:
+            ValueError: An operation about to run refuses itself (for example a
+                ``CreateIndex`` combining index kinds). Unless ``fake``, every
+                operation of every pending migration is checked before the
+                first operation statement, so nothing is applied or recorded.
         """
         await self.ensure_migrations_table()
 
@@ -235,18 +246,22 @@ class MigrationExecutor:
         client = await SurrealDBConnectionManager.get_client()
         applied_names: list[str] = []
 
+        if not fake:
+            # Check every operation about to run, across all pending
+            # migrations, before the first operation statement: a definition
+            # the server refuses (two index kinds on 4.x) in a later migration
+            # must not leave the earlier ones applied. Only the bookkeeping
+            # reads above have been sent at this point.
+            for migration in sorted_migrations:
+                for op in self._operations_to_run(migration, schema_only):
+                    op._check_forwards()
+
         for migration in sorted_migrations:
             logger.info(f"Applying migration: {migration.name}")
 
             if not fake:
-                # Get operations to execute
-                if schema_only:
-                    operations = migration.schema_operations
-                else:
-                    operations = migration.operations
-
                 # Execute each operation
-                for op in operations:
+                for op in self._operations_to_run(migration, schema_only):
                     sql = op.forwards()
                     if sql:
                         logger.debug(f"Executing: {sql[:100]}...")
@@ -354,15 +369,22 @@ class MigrationExecutor:
 
         client = await SurrealDBConnectionManager.get_client()
 
+        to_run: list[Migration] = []
         for name in applied:
             if target and name > target:
                 break
 
             migration = self.load_migration(name)
+            if migration.has_data_migrations:
+                to_run.append(migration)
 
-            if not migration.has_data_migrations:
-                continue
+        # Same rule as migrate(): check everything before the first statement.
+        for migration in to_run:
+            for op in migration.data_operations:
+                op._check_forwards()
 
+        for migration in to_run:
+            name = migration.name
             logger.info(f"Running data migrations for: {name}")
 
             for op in migration.data_operations:
