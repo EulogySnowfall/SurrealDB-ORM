@@ -2,10 +2,10 @@
 
 > Planning document for future ORM features - Last updated: October 2026 (0.21.18)
 >
-> **Note:** This is the deprecated `v2` LTS branch (SurrealDB 2.x), no longer maintained once
-> SurrealDB-ORM 0.39.0 is released. New feature work happens on
-> [SurrealDB-ORM-lite](https://github.com/EulogySnowfall/SurrealDB-ORM-lite) and the `main` branch
-> (SurrealDB 3.x); this roadmap is retained for historical context.
+> **Note:** This is the `v2` branch (SurrealDB 2.x). The line is **no longer maintained**: it ended
+> with 0.21.62 when SurrealDB-ORM 0.39.0 shipped. SurrealDB 2.x users should use
+> [SurrealDB-ORM-lite](https://github.com/EulogySnowfall/SurrealDB-ORM-lite); feature work happens
+> there and on the `main` branch. This roadmap is retained for historical context.
 
 ---
 
@@ -1288,7 +1288,7 @@ print(f"Total: {logger.total_queries} queries, {logger.total_ms:.1f}ms")
 > **Not planned on `v2`.** The versions below were the pre-LTS plan. They shipped on `main`
 > (SurrealDB 3.x, under different version numbers) or moved to
 > [SurrealDB-ORM-lite](https://github.com/EulogySnowfall/SurrealDB-ORM-lite); the `v2` line takes
-> security and bug fixes only, and is no longer maintained once SurrealDB-ORM 0.39.0 is released.
+> security and bug fixes only until it ended with 0.21.62 (SurrealDB-ORM 0.39.0); it is no longer maintained.
 
 | Version | Focus            | Key Features                                                |
 | ------- | ---------------- | ----------------------------------------------------------- |

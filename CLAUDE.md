@@ -7,10 +7,10 @@
 > [!WARNING]
 > **This is the deprecated `v2` LTS branch** (0.21.x, SurrealDB 2.x), superseded since 0.21.0 by
 > [SurrealDB-ORM-lite](https://github.com/EulogySnowfall/SurrealDB-ORM-lite), which targets
-> SurrealDB 2.x on the official SurrealDB Python SDK v2. The `v2` line is **no longer maintained
-> once SurrealDB-ORM 0.39.0 is released**: no more security or bug fixes, and 0.21.x is
-> unsupported. SurrealDB 2.x users should move to SurrealDB-ORM-lite. The `main` branch
-> targets SurrealDB 3.x. Do not develop new features here.
+> SurrealDB 2.x on the official SurrealDB Python SDK v2. The `v2` line is **no longer maintained**:
+> it ended with 0.21.62 when SurrealDB-ORM 0.39.0 shipped. No more security or bug fixes, and
+> 0.21.x is unsupported. SurrealDB 2.x users should move to SurrealDB-ORM-lite. SurrealDB 3.x
+> lives on the `v3` branch (0.39.x) and `main` targets SurrealDB 4.x from 0.40.0. Do not work here.
 
 ## Project Vision
 
@@ -24,8 +24,9 @@
 
 | Branch | SurrealDB tested | Supported range | ORM line | Status                                       |
 | ------ | ---------------- | --------------- | -------- | -------------------------------------------- |
-| `v2`   | **2.7.0**        | 2.6.x – 2.7.x   | 0.21.x   | LTS (security & bug fixes only) until 0.39.0 |
-| `main` | 3.3.x            | 3.2.x – 3.3.x   | 0.38.x   | Active development                           |
+| `v2`   | **2.7.0**        | 2.6.x – 2.7.x   | 0.21.x   | Unmaintained (ended with 0.21.62)            |
+| `v3`   | 3.3.x            | 3.2.x – 3.3.x   | 0.39.x   | Bug and security fixes                       |
+| `main` | 4.x              | 4.0+            | 0.40.x   | Active development                           |
 
 ### What's New in 0.21.62
 
