@@ -36,7 +36,9 @@ yaml = pytest.importorskip("yaml", reason="pyyaml required for workflow lint tes
 
 WORKFLOW_DIR = Path(__file__).resolve().parent.parent / ".github" / "workflows"
 
-MONITORS = ["surrealdb-security.yml", "surrealdb-v2-security.yml", "surrealdb-v3-security.yml"]
+# The 2.X monitor (`surrealdb-v2-security.yml`) is gone since #707: the v2 line
+# ended at 0.21.62.
+MONITORS = ["surrealdb-security.yml", "surrealdb-v3-security.yml"]
 
 _BLOCK_START = "# --- Compare:"
 # The v3 branch monitor has no `force_update` input, so its block ends at the
@@ -149,7 +151,7 @@ class TestNoPrerelease:
 
 
 def test_v3_release_query_excludes_prereleases() -> None:
-    """The v3 monitor must filter pre-releases at the source, like the v2 one (#163)."""
+    """The 3.x monitor must filter pre-releases at the source (#163)."""
     text = (WORKFLOW_DIR / "surrealdb-security.yml").read_text(encoding="utf-8")
     query = next(line for line in text.splitlines() if 'startswith("v3.")' in line)
     assert "select(.prerelease == false)" in query, "the v3 release query must exclude pre-releases (#163)"
@@ -286,8 +288,8 @@ def test_canary_selection(version: str, pin: str, expected: str) -> None:
 # creation date, not by version: SurrealDB published the v3.2.6 backport after
 # v3.3.4, so the 3.x monitor picked 3.2.6, the guard rightly refused it as a
 # downgrade, and the run went green with "nothing to do" while the pin sat at
-# 3.3.0. The v2 monitor has the same query, and its `releases/latest` fallback
-# (3.x only) was the newest release of *any* line — a 4.0.0 would be proposed.
+# 3.3.0. Its `releases/latest` fallback was the newest release of *any* line —
+# a 4.0.0 would be proposed.
 #
 # These tests run each monitor's whole "Compare versions" step, as GitHub would
 # (`bash -e`, inputs expanded), against a fake `gh` serving a fixture of
@@ -483,7 +485,6 @@ REAL_API_ORDER: list[dict[str, object]] = [
 ]
 
 V3 = "surrealdb-security.yml"
-V2 = "surrealdb-v2-security.yml"
 V3_BRANCH = "surrealdb-v3-security.yml"
 RELEASES = "repos/surrealdb/surrealdb/releases"
 
@@ -619,20 +620,11 @@ class TestNewestReleaseIsSelected:
         assert run.latest == "3.3.4", run.log
         assert run.outputs["has-update"] == "false", run.log
 
-    def test_v2_picks_the_newest_stable_not_the_first_listed(self, tmp_path: Path) -> None:
-        releases = [*REAL_API_ORDER[:7], _rel("v2.6.6"), *REAL_API_ORDER[7:]]
-        assert [r["tag_name"] for r in releases].index("v2.6.6") < [r["tag_name"] for r in releases].index("v2.7.0")
-        run = _monitor(tmp_path, V2, releases=releases, pin="2.6.5")
-        assert run.returncode == 0, run.log
-        assert run.latest == "2.7.0", f"v2.6.6 is listed first but 2.7.0 is newer (#234)\n{run.log}"
-        assert run.outputs["has-update"] == "true", run.log
-
     @pytest.mark.parametrize(
         ("workflow", "releases", "pin", "expected"),
         [
             # Page size 2: the newest release of the line is only on page 3.
             (V3, [_rel("v3.2.7"), _rel("v3.2.6"), _rel("v2.7.1"), _rel("v2.7.0"), _rel("v3.3.5")], "3.3.4", "3.3.5"),
-            (V2, [_rel("v2.6.7"), _rel("v2.6.6"), _rel("v3.3.4"), _rel("v3.3.3"), _rel("v2.7.1")], "2.7.0", "2.7.1"),
         ],
     )
     def test_every_page_is_read(
@@ -661,18 +653,6 @@ class TestNewestReleaseIsSelected:
                 "3.3.0",
                 "3.3.4",
             ),
-            (
-                V2,
-                [
-                    _rel("v2.8.0", draft=True),
-                    _rel("v2.8.0-rc.1"),
-                    _rel("v2.8.0-beta.1", prerelease=True),
-                    _rel("v3.3.5"),
-                    *REAL_API_ORDER,
-                ],
-                "2.6.5",
-                "2.7.0",
-            ),
         ],
     )
     def test_never_a_draft_a_prerelease_or_another_major(
@@ -687,7 +667,6 @@ class TestNewestReleaseIsSelected:
         [
             # No stable 3.x release at all, and the newest release overall is 4.0.0.
             (V3, [_rel("v4.0.0"), _rel("v3.4.0-beta.1", prerelease=True), _rel("v2.7.0")], "3.3.4"),
-            (V2, [_rel("v4.0.0"), _rel("v3.3.4"), _rel("v2.8.0-beta.1", prerelease=True)], "2.7.0"),
         ],
     )
     def test_no_release_of_the_line_is_a_no_op_not_a_fallback(
@@ -702,17 +681,17 @@ class TestNewestReleaseIsSelected:
         assert run.latest in (None, ""), run.log
         assert not any(arg.partition("?")[0].endswith("/releases/latest") for call in run.calls for arg in call), run.calls
 
-    @pytest.mark.parametrize("workflow", [V3, V2, V3_BRANCH])
+    @pytest.mark.parametrize("workflow", [V3, V3_BRANCH])
     def test_an_unreachable_api_fails_the_run(self, tmp_path: Path, workflow: str) -> None:
         """An outage must not read as "nothing to do": the run goes red."""
-        run = _monitor(tmp_path, workflow, releases=REAL_API_ORDER, pin="2.6.5" if workflow == V2 else "3.3.0", fail=True)
+        run = _monitor(tmp_path, workflow, releases=REAL_API_ORDER, pin="3.3.0", fail=True)
         assert run.returncode != 0, f"{workflow}: an API failure ended green\n{run.log}"
         assert run.outputs.get("has-update") != "true", run.log
 
-    @pytest.mark.parametrize("workflow", [V3, V2, V3_BRANCH])
+    @pytest.mark.parametrize("workflow", [V3, V3_BRANCH])
     def test_the_list_is_read_100_releases_per_page(self, tmp_path: Path, workflow: str) -> None:
         """The API's default page is 30 releases: six requests per run in 2026, and growing."""
-        run = _monitor(tmp_path, workflow, releases=REAL_API_ORDER, pin="2.7.0" if workflow == V2 else "3.3.4")
+        run = _monitor(tmp_path, workflow, releases=REAL_API_ORDER, pin="3.3.4")
         assert run.returncode == 0, run.log
         list_calls = [call for call in run.calls if any(arg.partition("?")[0] == RELEASES for arg in call)]
         assert list_calls, run.calls
@@ -732,7 +711,6 @@ class TestSecurityDetectionFollowsTheChosenRelease:
         [
             (V3, "v3.3.4", "3.3.0", "Fixes CVE-2026-12345 in the HTTP layer.", ""),
             (V3, "v3.3.4", "3.3.0", "Bug fixes.", "Security hotfix 3.3.4"),
-            (V2, "v2.7.0", "2.6.5", "Patches a privilege escalation vulnerability.", ""),
         ],
     )
     def test_security_release_beyond_the_first_page(
@@ -745,7 +723,7 @@ class TestSecurityDetectionFollowsTheChosenRelease:
         assert run.latest == tag.removeprefix("v"), run.log
         assert run.outputs["is-security-patch"] == "true", f"{workflow}: security release not detected\n{run.log}"
 
-    @pytest.mark.parametrize(("workflow", "version", "pin"), [(V3, "3.3.5", "3.3.4"), (V2, "2.7.1", "2.7.0")])
+    @pytest.mark.parametrize(("workflow", "version", "pin"), [(V3, "3.3.5", "3.3.4")])
     def test_a_dispatched_version_without_a_release_entry(self, tmp_path: Path, workflow: str, version: str, pin: str) -> None:
         """Image tags can exist without a GitHub Release (#155): the lookup must not abort the run."""
         run = _monitor(tmp_path, workflow, releases=REAL_API_ORDER, pin=pin, inputs={"surrealdb_version": version})
@@ -769,9 +747,6 @@ def test_v3_dispatched_version_of_another_major_is_refused(tmp_path: Path) -> No
         (V3, "3.3.5 ", "3.3.4"),
         (V3, "3.3.x", "3.3.4"),
         (V3, "3.3.5\n3.3.6", "3.3.4"),
-        (V2, "2.7", "2.7.0"),
-        (V2, "2.7.1 ", "2.7.0"),
-        (V2, "2.x", "2.7.0"),
     ],
 )
 def test_a_dispatched_version_must_be_a_whole_version_of_the_line(
@@ -869,8 +844,8 @@ class TestCanaryPicksTheNewestPrerelease:
 # security fixes only, so its monitor is stricter than the others: it proposes
 # a pin PR for a newer stable release of the pinned 3.3 line *and only when that
 # release is a security release*. Never another minor, never 4.x, never a
-# downgrade, never a routine release. Like the v2 monitor it lives on `main`
-# (schedules only run from the default branch) and works on `v3`.
+# downgrade, never a routine release. It lives on `main` (schedules only run
+# from the default branch) and works on `v3`.
 
 _CVE = "Fixes CVE-2026-40001 in the HTTP layer."
 
@@ -1023,9 +998,10 @@ class TestV3BranchMonitorTargetsV3:
     def test_the_version_bump_is_its_own_release_pr_on_v3(self) -> None:
         """The squash subject must start with the release gate's phrase, or v3 never tags.
 
-        The v2 monitor commits the bump inside the pin PR, whose squash subject is
-        the PR title, so `tag-release.yml` never matches it. The v3 monitor opens
-        the bump as its own PR after the pin PR merges, as the 3.x monitor does.
+        A bump committed inside the pin PR (as the former 2.X monitor did) gets
+        the PR title as its squash subject, so `tag-release.yml` never matches
+        it. The v3 monitor opens the bump as its own PR after the pin PR merges,
+        as the 3.x monitor does.
         """
         job = _v3_branch_workflow()["jobs"]["auto-update"]
         step = next(s for s in job["steps"] if s.get("name") == "Create version bump PR")
@@ -1066,7 +1042,6 @@ _CHECK_RELEASE_OUTPUTS = {"latest-version", "current-version", "has-update", "is
 # (workflow, a version its consumers accept, versions they refuse)
 _VERSION_SHAPES = [
     pytest.param(V3, "3.4.0", ["4.0.0", "2.7.1", "3.3.6-rc.1", "3.3", "v3.3.6", "3.x.0"], id="main-3.x"),
-    pytest.param(V2, "2.8.0", ["3.3.6", "4.0.0", "2.7.1-beta.1", "2.7", "v2.7.1"], id="v2-2.x"),
     pytest.param(V3_BRANCH, "3.3.6", ["3.4.0", "4.0.0", "3.2.7", "3.3.6-rc.1", "3.3", "v3.3.6"], id="v3-3.3.x"),
 ]
 _CONSUMERS = ("test-new-version", "auto-update", "create-failure-issue")
@@ -1098,7 +1073,7 @@ class TestCheckReleaseOutputs:
         )
 
     def test_release_entry_text_is_not_copied_into_the_outputs(self, tmp_path: Path, workflow: str) -> None:
-        pin, tag = {V3: ("3.3.0", "v3.3.4"), V2: ("2.6.5", "v2.7.0"), V3_BRANCH: ("3.3.4", "v3.3.5")}[workflow]
+        pin, tag = {V3: ("3.3.0", "v3.3.4"), V3_BRANCH: ("3.3.4", "v3.3.5")}[workflow]
         notes = "Fixes CVE-2026-40002.\n\nSecond paragraph marker-7f3a.\nlast line marker-7f3a"
         releases = [_rel(tag, body=notes), *REAL_API_ORDER]
         run = _monitor(tmp_path, workflow, releases=releases, pin=pin)

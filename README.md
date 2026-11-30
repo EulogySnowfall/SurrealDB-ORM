@@ -1477,7 +1477,7 @@ CI now blocks PRs from v2-related branches (`v2`, `0.20.*`, `chore/surrealdb-2x-
 `main` now manages SurrealDB security monitoring for **both** branches:
 
 - **`surrealdb-security.yml`** — Monitors SurrealDB 3.X releases, creates PRs targeting `main`
-- **`surrealdb-v2-security.yml`** — Monitors SurrealDB 2.X releases, checks out `v2` code, creates PRs targeting `v2`
+- **`surrealdb-v2-security.yml`** — Monitored SurrealDB 2.X releases, checked out `v2` code and created PRs targeting `v2` (removed in #707: the `v2` line ended at 0.21.62)
 
 GitHub Actions only executes scheduled (cron) workflows from the default branch. Since `main` is the default branch, the V2 monitor must live here. The two workflows run 30 minutes apart to avoid resource contention.
 

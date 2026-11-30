@@ -91,7 +91,7 @@ class TestFailureConditionsHaveStatusFunction:
 
     @pytest.mark.parametrize(
         "workflow",
-        ["surrealdb-security.yml", "surrealdb-v2-security.yml", "surrealdb-v3-security.yml"],
+        ["surrealdb-security.yml", "surrealdb-v3-security.yml"],
     )
     def test_monitor_failure_issue_job_can_run(self, workflow: str) -> None:
         """The SurrealDB monitors' `create-failure-issue` job must be reachable."""

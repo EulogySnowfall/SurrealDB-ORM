@@ -29,7 +29,7 @@ name: "SurrealDB 3.3.x Security Monitor (v3 branch)"
 on:
   schedule:
     # Run daily at 7:45 AM Montreal time (UTC-5 -> 12:45 UTC), after the main
-    # (12:00) and v2 (12:30) monitors, to avoid resource contention.
+    # (12:00) monitor, to avoid resource contention.
     - cron: '45 12 * * *'
   workflow_dispatch:
     # No `force_update` input, unlike the other monitors: a forced run would
