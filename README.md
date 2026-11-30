@@ -11,8 +11,8 @@
 > security or bug fixes, and 0.21.x is unsupported. **Users of SurrealDB 2.x should move to
 > [SurrealDB-ORM-lite](https://github.com/EulogySnowfall/SurrealDB-ORM-lite)**, which
 > supports SurrealDB 2.x on top of the official SurrealDB Python SDK v2. The branch is kept
-> as is for anyone who wants to fork it. For SurrealDB 3.x and later, see the
-> [`main` branch](https://github.com/EulogySnowfall/SurrealDB-ORM/tree/main).
+> as is for anyone who wants to fork it. For SurrealDB 3.x, see the [`v3` branch](https://github.com/EulogySnowfall/SurrealDB-ORM/tree/v3) (0.39.x); for
+> SurrealDB 4.x and later, the [`main` branch](https://github.com/EulogySnowfall/SurrealDB-ORM/tree/main).
 
 **SurrealDB-ORM** is a Django-style ORM for [SurrealDB](https://surrealdb.com/) with async support, Pydantic validation, and JWT authentication.
 
@@ -24,7 +24,8 @@
 
 | Branch                                                                        | SurrealDB Version | Status                     | Version |
 | ----------------------------------------------------------------------------- | ----------------- | -------------------------- | ------- |
-| [`main`](https://github.com/EulogySnowfall/SurrealDB-ORM/tree/main)           | 3.X and later     | Active development         | 0.3y.x+ |
+| [`main`](https://github.com/EulogySnowfall/SurrealDB-ORM/tree/main)           | 4.X (from 0.40.0) | Active development         | 0.40.x+ |
+| [`v3`](https://github.com/EulogySnowfall/SurrealDB-ORM/tree/v3)               | 3.X               | Bug and security fixes     | 0.39.x  |
 | [`v2`](https://github.com/EulogySnowfall/SurrealDB-ORM/tree/v2) (this branch) | 2.X               | **Unmaintained**¹          | 0.21.x  |
 
 > ¹ Deprecated since 0.21.0; ended with 0.21.62 when SurrealDB-ORM 0.39.0 shipped — see the notice above. SurrealDB 2.x users: use [SurrealDB-ORM-lite](https://github.com/EulogySnowfall/SurrealDB-ORM-lite).
@@ -42,7 +43,7 @@
 | 0.21.8+         | 2.6.x – 2.7.x (< 3.0)   | **v2.7.0**     |
 | 0.21.0 – 0.21.7 | 2.6.x                   | v2.6.5         |
 
-For SurrealDB 3.x, use the [`main` branch](https://github.com/EulogySnowfall/SurrealDB-ORM/tree/main) (0.3y.x).
+For SurrealDB 3.x, use the [`v3` branch](https://github.com/EulogySnowfall/SurrealDB-ORM/tree/v3) (0.39.x); for SurrealDB 4.x and later, the [`main` branch](https://github.com/EulogySnowfall/SurrealDB-ORM/tree/main).
 
 ---
 

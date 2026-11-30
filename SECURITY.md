@@ -27,11 +27,17 @@ We follow a 3-digit versioning scheme: **X.Y.Z**
 | Y     | Feature updates                           | 0.8.0 -> 0.9.0 |
 | Z     | Bug fixes, security & dependency patches  | 0.9.0 -> 0.9.1 |
 
-Security patches automatically bump the **patch (Z)** digit via CI workflows.
+The `v2` line is unmaintained: it gets no further patch releases (0.21.62 is the last one).
 
 ## Reporting a Vulnerability
 
-If you discover a security vulnerability in SurrealDB-ORM, please report it responsibly:
+**For SurrealDB 2.x** (this `v2` line), report vulnerabilities to
+[SurrealDB-ORM-lite](https://github.com/EulogySnowfall/SurrealDB-ORM-lite), following its
+security policy: 0.21.x receives no fixes. The steps and timeline below apply to the
+maintained SurrealDB-ORM lines, listed in
+[`main`'s security policy](https://github.com/EulogySnowfall/SurrealDB-ORM/blob/main/SECURITY.md).
+
+If you discover a security vulnerability in a maintained SurrealDB-ORM line, please report it responsibly:
 
 1. **Do NOT** open a public GitHub issue for security vulnerabilities
 2. **Email** the maintainer directly at: <croteau.yannick@gmail.com>
