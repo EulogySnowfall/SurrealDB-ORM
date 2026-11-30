@@ -1,11 +1,12 @@
 """Unit tests for file storage (0.39.0) that need no server.
 
-SurrealDB 3.2 and 3.3 keep file storage behind ``--allow-experimental=files``:
-without it, ``DEFINE BUCKET`` is a parse error and every ``file::*`` call is a
-statement error. The file integration tests probe the capability first and
-skip on a flagless server, unless ``SORM_REQUIRE_FILES=1`` asks them to fail
-instead. CI, the compose file and the SurrealDB monitors start the server with
-the flag and set that variable, so a skip there is impossible.
+SurrealDB 4.x has file storage natively and refuses ``--allow-experimental=files``;
+SurrealDB 3.2 and 3.3 kept it behind that flag (without it, ``DEFINE BUCKET`` is
+a parse error and every ``file::*`` call is a statement error). The file
+integration tests probe the capability first and skip on a server without it,
+unless ``SORM_REQUIRE_FILES=1`` asks them to fail instead. CI, the compose file
+and the SurrealDB monitors start SurrealDB 4.x and set that variable, so a skip
+there is impossible.
 """
 
 from __future__ import annotations
@@ -73,7 +74,7 @@ class TestFilesCapabilityOutcome:
 
 
 # ---------------------------------------------------------------------------
-# The servers the suite runs on carry the flag
+# The servers main's suite runs on: SurrealDB 4.x, no flag
 # ---------------------------------------------------------------------------
 
 
@@ -96,31 +97,38 @@ def _step(workflow: str, name_prefix: str) -> dict[str, Any]:
     return matches[0]
 
 
-class TestServersStartWithFilesCapability:
-    """Compose, CI and the 3.x monitors run the suite on a flag-enabled server."""
+class TestMainServersStartWithoutTheFilesFlag:
+    """Compose, CI and the 4.x monitor and canary start SurrealDB 4.x, which refuses the flag; the v3 monitor keeps it."""
 
-    def test_compose_surrealdb_service_has_flag(self) -> None:
+    def test_compose_surrealdb_service_has_no_flag(self) -> None:
         command = _load(COMPOSE_FILE)["services"]["surrealdb"]["command"]
-        assert command == f"start --log warn --user root --pass root {FLAG} memory"
+        assert command == "start --log warn --user root --pass root memory"
 
     def test_ci_integration_step_requires_files(self) -> None:
         step = _step("ci.yml", "Run integration tests")
         assert step["env"]["SORM_REQUIRE_FILES"] == "1"
 
     def test_ci_starts_surrealdb_from_compose(self) -> None:
-        # The flag reaches CI through the compose service, not a docker run line.
+        # CI starts the compose service, not a docker run line of its own.
         step = _step("ci.yml", "Start SurrealDB")
         assert "docker compose -f devops/docker-compose.yml up -d surrealdb" in step["run"]
 
     @pytest.mark.parametrize("workflow", ["surrealdb-security.yml", "surrealdb-prerelease-canary.yml"])
-    def test_monitor_starts_server_with_flag(self, workflow: str) -> None:
+    def test_monitor_starts_server_without_flag(self, workflow: str) -> None:
         run = _step(workflow, "Start SurrealDB")["run"]
-        assert re.search(rf"start --log error --user root --pass root {re.escape(FLAG)} memory\b", run)
+        assert re.search(r"start --log error --user root --pass root memory\b", run)
+        assert "--allow-experimental" not in run
 
     @pytest.mark.parametrize("workflow", ["surrealdb-security.yml", "surrealdb-prerelease-canary.yml"])
     def test_monitor_integration_step_requires_files(self, workflow: str) -> None:
         step = _step(workflow, "Run integration tests")
         assert step["env"]["SORM_REQUIRE_FILES"] == "1"
+
+    def test_v3_monitor_keeps_the_flag(self) -> None:
+        # The v3 line runs SurrealDB 3.x with the 0.39.0 file tests, which need the flag.
+        text = (WORKFLOW_DIR / "surrealdb-v3-security.yml").read_text(encoding="utf-8")
+        assert FLAG in text
+        assert "SORM_REQUIRE_FILES" in text
 
 
 # ---------------------------------------------------------------------------
