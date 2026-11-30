@@ -6,6 +6,57 @@ and adheres to [SemVer](https://semver.org/) versioning.
 
 ---
 
+## [0.39.10] - 2026-11-30
+
+**Patch release — first release from the `v3` branch.** The 0.39.x series
+(SurrealDB 3.x) is now released from the permanent `v3` branch, which takes
+bug and security fixes only; `main` moves to SurrealDB 4.x and its next
+release is 0.40.0 (#579, #698). One fix, #693 via #705 (port of #696;
+`surreal_orm/utils.py` only), plus a dev-only lock update (#700 via #701) and
+the `v3` release workflows (#695). No public API is added and no DDL changes.
+The SurrealDB pin is unchanged (tested against 3.3.5, supported range
+3.2.x – 3.3.x).
+
+### Fixed
+
+- **`raw_query(..., inline_dicts=True)` inlines a `NamedTuple` value as a
+  JSON array.** `_extract_datetime_values()` rebuilt every tuple with
+  `type(value)(converted)`, which hands all the converted items to a
+  `NamedTuple` as its first field: with required fields it raised
+  `TypeError`, and when every field has a default it silently produced a
+  different value. A `NamedTuple` is now converted to a plain `tuple` with
+  its items converted, top level or nested; plain tuples, lists and other
+  `tuple` subclasses are unchanged (#693, port of #696).
+
+### Security
+
+- **Dev-only:** `uv.lock` resolves `tornado` 6.6.1 (GHSA-5cjw-f85j-cv6r)
+  on the `v3` line, through `uv lock --upgrade-package tornado`; only the
+  `tornado` entry moved. `tornado` comes from the notebook and dev tooling
+  (`ipykernel`, `jupyter-client`) and is not a runtime dependency of
+  `surrealdb-orm`, so installed users are not affected (#700).
+
+### Changed (CI)
+
+- The `v3` branch tags (`tag-release.yml`, pushes to `v3`), publishes
+  (`publish.yml`, `v0.39.*` tags on `v3` commits only; any other tag is
+  refused) and runs CI (`ci.yml`, pushes to `v3`) through its own workflows.
+  Its GitHub releases never claim "Latest". `v3`'s copies of the SurrealDB
+  monitors drop the unused `release-notes` output (#579 via #695).
+
+### Documentation
+
+- The README branch table and the `SECURITY.md` supported-versions table
+  list `v3` as the branch of the 0.39.x line.
+
+### Known limitations
+
+- Binding a `NamedTuple` as a query parameter or in record content (the CBOR
+  encoder) still raises `TypeError` on 0.39.x: the fix for that path (#661
+  via #689) is on `main` only so far.
+
+---
+
 ## [0.39.9] - 2026-11-08
 
 **Patch release — review follow-ups across the ORM and the SDK.** Six fixes:

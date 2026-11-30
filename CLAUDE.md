@@ -1,6 +1,6 @@
 # SurrealDB-ORM - Development Context
 
-> Context document for Claude AI - Last updated: November 2026 (0.39.9)
+> Context document for Claude AI - Last updated: November 2026 (0.39.10)
 
 ## Project Vision
 
@@ -10,17 +10,39 @@
 
 ---
 
-## Current Version: 0.39.9 (Beta) — SurrealDB 3.2.x – 3.3.x (tested 3.3.5)
+## Current Version: 0.39.10 (Beta) — SurrealDB 3.2.x – 3.3.x (tested 3.3.5)
 
 ### Branch Strategy
 
 | Branch | SurrealDB  | ORM Version | Status                                           |
 | ------ | ---------- | ----------- | ------------------------------------------------ |
-| `main` | **3.3.5**  | 0.39.x      | Active development (SurrealDB 4.x from 0.40.0)   |
+| `main` | **3.3.5**  | 0.40.0 next | Active development (SurrealDB 4.x from 0.40.0)   |
+| `v3`   | **3.3.5**  | 0.39.x      | SurrealDB 3.x, bug and security fixes only       |
 | `v2`   | **2.7.0**  | 0.21.x      | Unmaintained from 0.39.0 (last release 0.21.62)  |
 
-SurrealDB 2.x users go to SurrealDB-ORM-lite. A permanent `v3` branch (3.x,
-bug and security fixes only) is cut from `main` right after 0.39.0.
+SurrealDB 2.x users go to SurrealDB-ORM-lite. The permanent `v3` branch was
+cut from `main` at 0.39.9 and releases every 0.39.x from 0.39.10; `main`
+releases 0.40.0 next.
+
+### What's New in 0.39.10
+
+The first release from `v3`. One fix, #693 via #705 (port of #696;
+`surreal_orm/utils.py` only); a dev-only lock update, `tornado` 6.6.1
+(#700 via #701); and `v3`'s own release workflows (#695, part of #579). Pin
+unchanged (3.3.5). `v2`: not needed, the line ended at 0.21.62.
+
+- **`_extract_datetime_values()` turns a `NamedTuple` into a plain
+  `tuple`** (items converted) instead of `type(value)(converted)`, which
+  passed the whole list as the first field: `TypeError` with required
+  fields, a different value when every field has a default. Detection is
+  `isinstance(value, tuple) and hasattr(type(value), "_fields")`, the same
+  test #689 uses in the CBOR encoder on `main`.
+- **`v3` release chain:** a `chore(release): bump version to 0.39.Z` push
+  to `v3` runs `v3`'s `tag-release.yml`; `publish.yml` accepts only a
+  `v0.39.Z` tag on a `v3` commit; releases set `make_latest: false`.
+  `main`'s `publish.yml` refuses any `v0.39` tag (#702).
+- **Open:** the CBOR encoder half (#661 via #689) is on `main` only, so a
+  `NamedTuple` bound as a parameter still raises `TypeError` on 0.39.x.
 
 ### What's New in 0.39.9
 
