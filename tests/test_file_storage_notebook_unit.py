@@ -4,9 +4,10 @@ AC-14: ``examples/18_file_storage.ipynb`` is committed without outputs.
 The example notebooks are API tours: the expected output of each cell sits in a
 trailing comment and the notebook is executed on a copy, never saved with its
 outputs. This checks the committed file: valid nbformat 4 JSON, every code cell
-unexecuted and valid Python under IPython's top-level ``await``, the
-experimental label first and the ``FULL`` default as the first warning, each
-public entry point shown, buckets on the ``memory`` backend only, and the
+unexecuted and valid Python under IPython's top-level ``await``, the 4.x
+wording first and the ``FULL`` default as the first warning, each public entry
+point shown, buckets on the ``memory`` backend only, a bucket without a backend
+(SurrealDB 4.x's global bucket) only rendered, never executed, and the
 notebook's buckets removed by its last cell.
 """
 
@@ -56,16 +57,18 @@ def test_every_code_cell_parses_with_top_level_await(notebook: dict[str, Any]) -
         compile(_source(cell), f"<cell {cell.get('id')}>", "exec", flags=flags)
 
 
-def test_first_cell_says_experimental_then_the_flag_then_full(notebook: dict[str, Any]) -> None:
+def test_first_cell_says_stable_on_4x_then_full(notebook: dict[str, Any]) -> None:
     first = _source(notebook["cells"][0])
     assert notebook["cells"][0]["cell_type"] == "markdown"
-    assert "experimental: follows SurrealDB's experimental `files` capability" in first
-    assert "--allow-experimental=files" in first
+    # File storage is stable on SurrealDB 4.x: no experimental label, no server flag.
+    assert "experimental" not in first.lower()
+    assert "--allow-experimental" not in first
+    assert "SurrealDB 4" in first
     warnings = first[first.index("**Requirements and warnings**") :]
-    flag, full = warnings.index("--allow-experimental=files"), warnings.index("is `FULL`")
-    # The flag is a requirement; the FULL default is the first warning after it.
-    assert flag < full
+    full = warnings.index("is `FULL`")
+    # The FULL default is still the first warning, before the transaction one.
     assert "transactional" in warnings[full:]
+    assert "transactional" not in warnings[:full]
 
 
 @pytest.mark.parametrize(
@@ -103,3 +106,52 @@ def test_last_cell_removes_the_notebook_buckets(notebook: dict[str, Any]) -> Non
     last = _source(_code_cells(notebook)[-1])
     assert "for name in BUCKETS:" in last
     assert "RemoveBucket(name).forwards()" in last
+
+
+def _bucket_calls_without_backend(tree: ast.AST) -> list[tuple[ast.Call, ast.AST | None, ast.AST | None]]:
+    """Each ``DefineBucket(...)`` / ``AlterBucket(...)`` call with no ``backend=``, with its parent and grandparent."""
+    parents: dict[ast.AST, ast.AST] = {}
+    for node in ast.walk(tree):
+        for child in ast.iter_child_nodes(node):
+            parents[child] = node
+    found = []
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id in ("DefineBucket", "AlterBucket")
+            and not any(keyword.arg == "backend" for keyword in node.keywords)
+        ):
+            parent = parents.get(node)
+            found.append((node, parent, parents.get(parent) if parent is not None else None))
+    return found
+
+
+def test_a_global_bucket_is_only_rendered(notebook: dict[str, Any]) -> None:
+    """A bucket without ``backend=`` is the 4.x global bucket: shown with ``print(....forwards())``, never executed.
+
+    The test server has no ``SURREAL_GLOBAL_BUCKET``, so executing ``DEFINE BUCKET b BACKEND 'global://'``
+    fails there with ``No global bucket has been configured``.
+    """
+    flags = ast.PyCF_ONLY_AST | ast.PyCF_ALLOW_TOP_LEVEL_AWAIT
+    shown = 0
+    for cell in _code_cells(notebook):
+        tree = compile(_source(cell), f"<cell {cell.get('id')}>", "exec", flags=flags)
+        for call, parent, grandparent in _bucket_calls_without_backend(tree):
+            where = f"cell {cell.get('id')}, line {call.lineno}"
+            # DefineBucket("b").forwards() ...
+            assert isinstance(parent, ast.Attribute) and parent.attr == "forwards", where
+            forwards_call = grandparent
+            assert isinstance(forwards_call, ast.Call) and not forwards_call.args, where
+            # ... directly inside print(...), nothing else.
+            printed = [
+                node
+                for node in ast.walk(tree)
+                if isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "print"
+                and forwards_call in node.args
+            ]
+            assert printed, where
+            shown += 1
+    assert shown, "the notebook shows the global bucket form (DefineBucket without backend=)"

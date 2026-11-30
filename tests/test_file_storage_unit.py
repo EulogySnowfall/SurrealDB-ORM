@@ -1,11 +1,12 @@
 """Unit tests for file storage (0.39.0) that need no server.
 
-SurrealDB 3.2 and 3.3 keep file storage behind ``--allow-experimental=files``:
-without it, ``DEFINE BUCKET`` is a parse error and every ``file::*`` call is a
-statement error. The file integration tests probe the capability first and
-skip on a flagless server, unless ``SORM_REQUIRE_FILES=1`` asks them to fail
-instead. CI, the compose file and the SurrealDB monitors start the server with
-the flag and set that variable, so a skip there is impossible.
+SurrealDB 4.x has file storage natively and refuses ``--allow-experimental=files``;
+SurrealDB 3.2 and 3.3 kept it behind that flag (without it, ``DEFINE BUCKET`` is
+a parse error and every ``file::*`` call is a statement error). The file
+integration tests probe the capability first and skip on a server without it,
+unless ``SORM_REQUIRE_FILES=1`` asks them to fail instead. CI, the compose file
+and the SurrealDB monitors start SurrealDB 4.x and set that variable, so a skip
+there is impossible.
 """
 
 from __future__ import annotations
@@ -73,7 +74,7 @@ class TestFilesCapabilityOutcome:
 
 
 # ---------------------------------------------------------------------------
-# The servers the suite runs on carry the flag
+# The servers main's suite runs on: SurrealDB 4.x, no flag
 # ---------------------------------------------------------------------------
 
 
@@ -96,31 +97,38 @@ def _step(workflow: str, name_prefix: str) -> dict[str, Any]:
     return matches[0]
 
 
-class TestServersStartWithFilesCapability:
-    """Compose, CI and the 3.x monitors run the suite on a flag-enabled server."""
+class TestMainServersStartWithoutTheFilesFlag:
+    """Compose, CI and the 4.x monitor and canary start SurrealDB 4.x, which refuses the flag; the v3 monitor keeps it."""
 
-    def test_compose_surrealdb_service_has_flag(self) -> None:
+    def test_compose_surrealdb_service_has_no_flag(self) -> None:
         command = _load(COMPOSE_FILE)["services"]["surrealdb"]["command"]
-        assert command == f"start --log warn --user root --pass root {FLAG} memory"
+        assert command == "start --log warn --user root --pass root memory"
 
     def test_ci_integration_step_requires_files(self) -> None:
         step = _step("ci.yml", "Run integration tests")
         assert step["env"]["SORM_REQUIRE_FILES"] == "1"
 
     def test_ci_starts_surrealdb_from_compose(self) -> None:
-        # The flag reaches CI through the compose service, not a docker run line.
+        # CI starts the compose service, not a docker run line of its own.
         step = _step("ci.yml", "Start SurrealDB")
         assert "docker compose -f devops/docker-compose.yml up -d surrealdb" in step["run"]
 
     @pytest.mark.parametrize("workflow", ["surrealdb-security.yml", "surrealdb-prerelease-canary.yml"])
-    def test_monitor_starts_server_with_flag(self, workflow: str) -> None:
+    def test_monitor_starts_server_without_flag(self, workflow: str) -> None:
         run = _step(workflow, "Start SurrealDB")["run"]
-        assert re.search(rf"start --log error --user root --pass root {re.escape(FLAG)} memory\b", run)
+        assert re.search(r"start --log error --user root --pass root memory\b", run)
+        assert "--allow-experimental" not in run
 
     @pytest.mark.parametrize("workflow", ["surrealdb-security.yml", "surrealdb-prerelease-canary.yml"])
     def test_monitor_integration_step_requires_files(self, workflow: str) -> None:
         step = _step(workflow, "Run integration tests")
         assert step["env"]["SORM_REQUIRE_FILES"] == "1"
+
+    def test_v3_monitor_keeps_the_flag(self) -> None:
+        # The v3 line runs SurrealDB 3.x with the 0.39.0 file tests, which need the flag.
+        text = (WORKFLOW_DIR / "surrealdb-v3-security.yml").read_text(encoding="utf-8")
+        assert FLAG in text
+        assert "SORM_REQUIRE_FILES" in text
 
 
 # ---------------------------------------------------------------------------
@@ -955,10 +963,10 @@ class TestBucketOperations:
         assert op.reversible is True
         assert op.describe() == "Define bucket avatars"
 
-    def test_define_bucket_without_backend_uses_the_global_bucket(self) -> None:
+    def test_define_bucket_without_backend_renders_the_global_bucket(self) -> None:
         from surreal_orm.migrations.operations import DefineBucket
 
-        assert DefineBucket("x").forwards() == "DEFINE BUCKET x;"
+        assert DefineBucket("x").forwards() == "DEFINE BUCKET x BACKEND 'global://';"
 
     def test_clause_order_is_the_servers(self) -> None:
         from surreal_orm.migrations.operations import DefineBucket
@@ -970,7 +978,7 @@ class TestBucketOperations:
     def test_keyword_permissions(self, given: str, rendered: str) -> None:
         from surreal_orm.migrations.operations import DefineBucket
 
-        assert DefineBucket("b", permissions=given).forwards() == f"DEFINE BUCKET b PERMISSIONS {rendered};"
+        assert DefineBucket("b", permissions=given).forwards() == f"DEFINE BUCKET b BACKEND 'global://' PERMISSIONS {rendered};"
 
     def test_backend_and_comment_go_through_surql_string(self) -> None:
         from surreal_orm.migrations.operations import DefineBucket
@@ -984,10 +992,10 @@ class TestBucketOperations:
     def test_name_rendered_bare_or_backticked(self, name: str, rendered: str) -> None:
         from surreal_orm.migrations.operations import AlterBucket, DefineBucket, RemoveBucket
 
-        assert DefineBucket(name).forwards() == f"DEFINE BUCKET {rendered};"
+        assert DefineBucket(name).forwards() == f"DEFINE BUCKET {rendered} BACKEND 'global://';"
         assert DefineBucket(name).backwards() == f"REMOVE BUCKET {rendered};"
         assert RemoveBucket(name).forwards() == f"REMOVE BUCKET {rendered};"
-        assert AlterBucket(name).forwards() == f"DEFINE BUCKET OVERWRITE {rendered};"
+        assert AlterBucket(name).forwards() == f"DEFINE BUCKET OVERWRITE {rendered} BACKEND 'global://';"
 
     def test_remove_bucket(self) -> None:
         from surreal_orm.migrations.operations import RemoveBucket
@@ -1029,7 +1037,7 @@ class TestBucketOperations:
         assert op.previous_backend is None
         assert op.previous_permissions == "FULL"
         assert op.reversible is True
-        assert op.backwards() == "DEFINE BUCKET OVERWRITE b PERMISSIONS FULL;"
+        assert op.backwards() == "DEFINE BUCKET OVERWRITE b BACKEND 'global://' PERMISSIONS FULL;"
 
     def test_define_bucket_from_state(self) -> None:
         from surreal_orm.migrations.operations import DefineBucket
@@ -1063,16 +1071,16 @@ class TestBucketOperations:
         from surreal_orm.migrations.operations import DefineBucket
 
         op = DefineBucket("b", permissions="whereabouts = true")
-        assert op.forwards() == "DEFINE BUCKET b PERMISSIONS WHERE whereabouts = true;"
+        assert op.forwards() == "DEFINE BUCKET b BACKEND 'global://' PERMISSIONS WHERE whereabouts = true;"
 
     @pytest.mark.parametrize("name", ["DefineBucket", "AlterBucket", "RemoveBucket", "BucketState"])
-    def test_experimental_label(self, name: str) -> None:
+    def test_no_experimental_label(self, name: str) -> None:
         import surreal_orm.migrations as migrations
 
         doc = getattr(migrations, name).__doc__
         assert doc is not None
-        assert "experimental" in doc.lower()
-        assert "files" in doc
+        assert "experimental" not in doc.lower()
+        assert "--allow-experimental" not in doc
 
     def test_define_bucket_docstring_warns_about_full_first(self) -> None:
         from surreal_orm.migrations.operations import DefineBucket
@@ -1160,7 +1168,7 @@ class TestBucketMigrationFile:
         migration = namespace["migration"]
         assert migration.operations == operations
         assert [op.reversible for op in migration.operations] == [True, True, True, False]
-        assert migration.operations[2].backwards() == "DEFINE BUCKET OVERWRITE fsu_c PERMISSIONS FULL;"
+        assert migration.operations[2].backwards() == "DEFINE BUCKET OVERWRITE fsu_c BACKEND 'global://' PERMISSIONS FULL;"
 
 
 # ---------------------------------------------------------------------------
@@ -2030,11 +2038,12 @@ class TestDeleteFile:
 
 
 # ---------------------------------------------------------------------------
-# U34 — experimental label on the public API (P1, AC15)
+# U34 — file storage is stable on SurrealDB 4.x: no "experimental" label on the
+# public API (0.40.0, U-D1), except FilesNotEnabledError's 3.x sentence
 # ---------------------------------------------------------------------------
 
 
-def _experimental_objects() -> list[tuple[str, Any]]:
+def _file_storage_objects() -> list[tuple[str, Any]]:
     from surreal_orm.migrations.define_parser import parse_define_bucket
     from surreal_orm.migrations.operations import AlterBucket, DefineBucket, RemoveBucket
     from surreal_orm.migrations.state import BucketState
@@ -2076,17 +2085,21 @@ def _experimental_objects() -> list[tuple[str, Any]]:
     return objects
 
 
-EXPERIMENTAL_OBJECTS = _experimental_objects()
+FILE_STORAGE_OBJECTS = _file_storage_objects()
 
 
-class TestExperimentalLabel:
-    @pytest.mark.parametrize("obj", [obj for _, obj in EXPERIMENTAL_OBJECTS], ids=[n for n, _ in EXPERIMENTAL_OBJECTS])
-    def test_docstring_says_experimental_files(self, obj: Any) -> None:
+class TestNoExperimentalLabel:
+    @pytest.mark.parametrize("obj", [obj for _, obj in FILE_STORAGE_OBJECTS], ids=[n for n, _ in FILE_STORAGE_OBJECTS])
+    def test_docstring_has_no_experimental_label(self, obj: Any) -> None:
         doc = getattr(obj, "__doc__", None) or ""
-        assert "experimental" in doc.lower()
-        assert "files" in doc
-        # L1: the flag the server needs.
-        assert "--allow-experimental=files" in doc
+        assert doc
+        if obj.__name__ == "FilesNotEnabledError":
+            # D8: kept and exported, raised only by a 3.x server without the flag.
+            assert "SurrealDB 3.x" in doc
+            assert "--allow-experimental=files" in doc
+            return
+        assert "experimental" not in doc.lower()
+        assert "--allow-experimental" not in doc
 
     def test_define_bucket_warns_about_full_first(self) -> None:
         # §9 / P3: the FULL default is the first warning of DefineBucket.

@@ -127,10 +127,7 @@ class HTTPConnection(BaseSurrealConnection):
                       that might be misinterpreted as record links (e.g., "data:...").
             max_request_size: The largest request the client sends, in bytes.
 
-                Experimental: follows SurrealDB's experimental ``files`` capability.
-                File uploads need a server started with
-                ``--allow-experimental=files``. Only ``file_put()`` checks it,
-                before sending: an upload over it raises
+                Only ``file_put()`` checks it, before sending: an upload over it raises
                 ``PayloadTooLargeError`` and nothing is sent. The default,
                 4 MiB, is the server's HTTP body limit
                 (``SURREAL_HTTP_MAX_RPC_BODY_SIZE``); above it the server
@@ -986,7 +983,7 @@ class HTTPConnection(BaseSurrealConnection):
             DataImportError: If the server rejects statements
                 (``Import failed: {k} statement(s) rejected; first: …``,
                 ``errors`` every message, ``code`` the HTTP status: 422 on
-                SurrealDB 3.3, 200 on 3.2); if it answers with another status
+                SurrealDB 3.3 and 4.x, 200 on 3.2); if it answers with another status
                 (``Import failed: HTTP {code} - …``, e.g. 400 for a body
                 without ``OPTION IMPORT;``, 403 for a user without import
                 rights); or if the connection fails during the transfer
@@ -1041,7 +1038,7 @@ class HTTPConnection(BaseSurrealConnection):
         """Raise ``DataImportError`` unless ``response`` is a ``200`` without rejected statements.
 
         Statement errors come back as a JSON list of the ``ERR`` statements
-        only, with status 422 on SurrealDB 3.3 and 200 on 3.2; both are read
+        only, with status 422 on SurrealDB 3.3 and 4.x and 200 on 3.2; both are read
         the same way. Any other non-200 answer is a request error, whose
         ``information`` (or text) is the message.
         """

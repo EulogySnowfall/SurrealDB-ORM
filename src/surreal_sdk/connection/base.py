@@ -185,8 +185,9 @@ class BaseSurrealConnection(ABC):
             The result from SurrealDB
 
         Raises:
-            FilesNotEnabledError: If the error says the server's experimental
-                ``files`` capability is off (a ``QueryError`` subclass).
+            FilesNotEnabledError: If the error says file storage is off (a
+                SurrealDB 3.x server without the ``files`` capability; a
+                ``QueryError`` subclass).
             QueryError: If the RPC call fails
         """
         from ..exceptions import FilesNotEnabledError, QueryError, TableNotFoundError
@@ -197,7 +198,7 @@ class BaseSurrealConnection(ABC):
         if response.is_error:
             message = response.error.message if response.error else "Unknown error"
             code = response.error.code if response.error else None
-            # A ``DEFINE BUCKET`` on a server without the experimental
+            # A ``DEFINE BUCKET`` on a SurrealDB 3.x server without the
             # ``files`` capability is a parse error, returned as an RPC error
             # on both transports (not a statement error).
             if FilesNotEnabledError.is_files_not_enabled(message):
@@ -583,7 +584,7 @@ class BaseSurrealConnection(ABC):
             on_query=_on_query,
         )
 
-    # File storage (experimental ``files`` capability)
+    # File storage
 
     def _require_cbor_for_files(self) -> None:
         """Refuse a file operation on a JSON connection: JSON carries neither bytes nor pointers."""
@@ -606,8 +607,8 @@ class BaseSurrealConnection(ABC):
         one place every file method goes through.
 
         Raises:
-            FilesNotEnabledError: The server's experimental ``files``
-                capability is off.
+            FilesNotEnabledError: A SurrealDB 3.x server without the
+                ``files`` capability.
             QueryError: Any other statement error, with the server's text and
                 ``query=sql``.
         """
@@ -659,9 +660,7 @@ class BaseSurrealConnection(ABC):
         """
         Write *data* to *file*, creating or replacing it.
 
-        Experimental: follows SurrealDB's experimental ``files`` capability.
-        The server must be started with ``--allow-experimental=files``. The
-        whole payload is sent in one request and held in memory, so it must
+        The whole payload is sent in one request and held in memory, so it must
         fit the transport: the connection's ``max_request_size`` (4 MiB over
         HTTP, 128 MiB over WebSocket by default, as on the server) is
         checked first and nothing is sent above it. File writes are not
@@ -682,7 +681,7 @@ class BaseSurrealConnection(ABC):
             PayloadTooLargeError: The upload is over the connection's
                 ``max_request_size`` (nothing was sent), or the HTTP server
                 answered ``413``.
-            FilesNotEnabledError: The server's ``files`` capability is off.
+            FilesNotEnabledError: A SurrealDB 3.x server without the ``files`` capability.
             QueryError: The server rejected the write (missing bucket,
                 read-only bucket, permission denied, backend error).
         """
@@ -697,9 +696,7 @@ class BaseSurrealConnection(ABC):
         """
         Read the content of *file*.
 
-        Experimental: follows SurrealDB's experimental ``files`` capability.
-        The server must be started with ``--allow-experimental=files``. The
-        whole file is returned in one reply and held in memory.
+        The whole file is returned in one reply and held in memory.
 
         Returns:
             The content, or ``None`` when no such file exists.
@@ -707,7 +704,7 @@ class BaseSurrealConnection(ABC):
         Raises:
             ValueError: On a JSON-protocol connection.
             TypeError: If *file* is not a ``FileRef``.
-            FilesNotEnabledError: The server's ``files`` capability is off.
+            FilesNotEnabledError: A SurrealDB 3.x server without the ``files`` capability.
             QueryError: The server rejected the read (missing bucket,
                 permission denied).
         """
@@ -722,10 +719,7 @@ class BaseSurrealConnection(ABC):
 
     async def file_head(self, file: FileRef) -> FileInfo | None:
         """
-        Read the metadata (size, last write) of *file*.
-
-        Experimental: follows SurrealDB's experimental ``files`` capability.
-        The server must be started with ``--allow-experimental=files``.
+        Read the metadata (size, last write, etag on SurrealDB 4.x) of *file*.
 
         Returns:
             The file's ``FileInfo``, or ``None`` when no such file exists.
@@ -733,7 +727,7 @@ class BaseSurrealConnection(ABC):
         Raises:
             ValueError: On a JSON-protocol connection, or a malformed reply.
             TypeError: If *file* is not a ``FileRef``.
-            FilesNotEnabledError: The server's ``files`` capability is off.
+            FilesNotEnabledError: A SurrealDB 3.x server without the ``files`` capability.
             QueryError: The server rejected the call.
         """
         ref = self._check_file_args(file)
@@ -744,13 +738,10 @@ class BaseSurrealConnection(ABC):
         """
         Tell whether *file* exists.
 
-        Experimental: follows SurrealDB's experimental ``files`` capability.
-        The server must be started with ``--allow-experimental=files``.
-
         Raises:
             ValueError: On a JSON-protocol connection.
             TypeError: If *file* is not a ``FileRef``.
-            FilesNotEnabledError: The server's ``files`` capability is off.
+            FilesNotEnabledError: A SurrealDB 3.x server without the ``files`` capability.
             QueryError: The server rejected the call (missing bucket,
                 permission denied).
         """
@@ -765,14 +756,12 @@ class BaseSurrealConnection(ABC):
         """
         Delete *file*; deleting a file that does not exist succeeds.
 
-        Experimental: follows SurrealDB's experimental ``files`` capability.
-        The server must be started with ``--allow-experimental=files``. Not
-        transactional: a ``CANCEL`` does not bring the file back.
+        Not transactional: a ``CANCEL`` does not bring the file back.
 
         Raises:
             ValueError: On a JSON-protocol connection.
             TypeError: If *file* is not a ``FileRef``.
-            FilesNotEnabledError: The server's ``files`` capability is off.
+            FilesNotEnabledError: A SurrealDB 3.x server without the ``files`` capability.
             QueryError: The server rejected the call (missing bucket,
                 read-only bucket, permission denied).
         """
@@ -792,9 +781,7 @@ class BaseSurrealConnection(ABC):
         """
         Copy *file* to *key* in the same bucket.
 
-        Experimental: follows SurrealDB's experimental ``files`` capability.
-        The server must be started with ``--allow-experimental=files``. The
-        target is always a key of *file*'s bucket: ``"other:/x"`` is the key
+        The target is always a key of *file*'s bucket: ``"other:/x"`` is the key
         ``/other:/x`` there, never another bucket.
 
         Args:
@@ -811,7 +798,7 @@ class BaseSurrealConnection(ABC):
         Raises:
             ValueError: On a JSON-protocol connection, or an invalid *key*.
             TypeError: If *file* is not a ``FileRef`` or *key* is not a ``str``.
-            FilesNotEnabledError: The server's ``files`` capability is off.
+            FilesNotEnabledError: A SurrealDB 3.x server without the ``files`` capability.
             QueryError: The server rejected the copy (the source does not
                 exist, missing or read-only bucket, permission denied).
         """
@@ -821,9 +808,7 @@ class BaseSurrealConnection(ABC):
         """
         Move *file* to *key* in the same bucket.
 
-        Experimental: follows SurrealDB's experimental ``files`` capability.
-        The server must be started with ``--allow-experimental=files``. The
-        target is always a key of *file*'s bucket.
+        The target is always a key of *file*'s bucket.
 
         Args:
             file: The source.
@@ -840,7 +825,7 @@ class BaseSurrealConnection(ABC):
         Raises:
             ValueError: On a JSON-protocol connection, or an invalid *key*.
             TypeError: If *file* is not a ``FileRef`` or *key* is not a ``str``.
-            FilesNotEnabledError: The server's ``files`` capability is off.
+            FilesNotEnabledError: A SurrealDB 3.x server without the ``files`` capability.
             QueryError: The server rejected the move (the source does not
                 exist, missing or read-only bucket, permission denied).
         """
@@ -866,9 +851,6 @@ class BaseSurrealConnection(ABC):
         """
         List the files of *bucket*, in key order.
 
-        Experimental: follows SurrealDB's experimental ``files`` capability.
-        The server must be started with ``--allow-experimental=files``.
-
         Args:
             bucket: The bucket (any name a ``FileRef`` accepts).
             prefix: Only keys starting with it (with or without the leading
@@ -885,7 +867,7 @@ class BaseSurrealConnection(ABC):
                 or ``limit`` below 1.
             TypeError: If *bucket*, *prefix* or *start* is not a ``str``, or
                 *limit* is not an ``int``.
-            FilesNotEnabledError: The server's ``files`` capability is off.
+            FilesNotEnabledError: A SurrealDB 3.x server without the ``files`` capability.
             QueryError: The server rejected the call (missing bucket,
                 permission denied).
         """
@@ -906,9 +888,6 @@ class BaseSurrealConnection(ABC):
     def iter_files(self, bucket: str, *, prefix: str | None = None, batch_size: int = 1000) -> AsyncIterator[FileInfo]:
         """
         Iterate over the files of *bucket* in key order, one page at a time.
-
-        Experimental: follows SurrealDB's experimental ``files`` capability.
-        The server must be started with ``--allow-experimental=files``.
 
         Each page is one :meth:`file_list` call whose ``start`` is the last
         key of the previous page; iteration stops after a page shorter than
