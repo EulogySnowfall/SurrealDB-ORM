@@ -231,13 +231,15 @@ supported range 3.2.x – 3.3.x).
 
 ### Known limitations
 
-- For a string ID, the shared table check strips a quoted table name's
+- ~~For a string ID, the shared table check strips a quoted table name's
   delimiters without reading back the escapes inside them, so a model whose
   table name has to be escaped (one containing a backtick, for example)
   gets `None` from `validate_token_local()` for its own tokens; before this
   release the method returned the id. `validate_token()` reads such a
   record id the same way when the protocol is JSON (review suggestion on
-  #676).
+  #676).~~ Resolved (#680): `_is_own_record()` reads string IDs through the
+  SDK's shared reference parser (`_parse_record_reference(..., any_table=True)`),
+  handling escaped and colon-containing delimited table names.
 
 ---
 

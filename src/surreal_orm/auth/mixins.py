@@ -13,6 +13,7 @@ import time
 from typing import TYPE_CHECKING, Any, ClassVar, Self
 
 from surreal_sdk.exceptions import AuthenticationError, QueryError, SurrealDBError
+from surreal_sdk.utils import _parse_record_reference
 
 from .result import AuthResult
 
@@ -195,17 +196,20 @@ class AuthenticatedUserMixin:
         Tell whether a ``$auth`` record ID belongs to this model's table.
 
         A decoded ``RecordId`` (CBOR) is compared by its ``table``
-        attribute; a ``"table:id"`` string (JSON) by the part before the
-        first ``:``, with SurrealDB's identifier quoting removed.  Anything
-        else is not a record of this table.
+        attribute; a ``"table:id"`` string (JSON) is read through the
+        SDK's shared reference parser so delimited and escaped table
+        names compare equal to :meth:`_auth_table_name`.  Anything else
+        is not a record of this table.
         """
         table: Any
         if isinstance(record_id, str):
-            if ":" not in record_id:
+            try:
+                ref = _parse_record_reference(record_id, "record_id", any_table=True)
+            except ValueError:
                 return False
-            table = record_id.split(":", 1)[0]
-            if len(table) >= 2 and (table[0], table[-1]) in (("`", "`"), ("\u27e8", "\u27e9")):
-                table = table[1:-1]
+            if ref.id is None:
+                return False
+            table = ref.table
         else:
             # RecordId (duck-typed: the SDK may be importable under two
             # module paths, each with its own class object).
