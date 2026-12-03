@@ -266,6 +266,38 @@ def _integer_record_id(id_part: str) -> int | None:
     return value if _I64_MIN <= value <= _I64_MAX else None
 
 
+def _split_record_reference(thing: str) -> tuple[str, str, str]:
+    """Split ``thing`` at the ``:`` separating table and ID, respecting table delimiters."""
+    if thing.startswith("`"):
+        i = 1
+        n = len(thing)
+        while i < n:
+            ch = thing[i]
+            if ch == "\\" and i + 1 < n and thing[i + 1] in ("\\", "`"):
+                i += 2
+                continue
+            if ch == "`":
+                if i + 1 < n and thing[i + 1] == "`":
+                    i += 2
+                    continue
+                if i + 1 < n and thing[i + 1] == ":":
+                    return thing[: i + 1], ":", thing[i + 2 :]
+                if i + 1 == n:
+                    return thing, "", ""
+                return thing.partition(":")
+            i += 1
+        return thing, "", ""
+    if thing.startswith("\u27e8"):
+        end = thing.find("\u27e9", 1)
+        if end != -1:
+            if end + 1 < len(thing) and thing[end + 1] == ":":
+                return thing[: end + 1], ":", thing[end + 2 :]
+            if end + 1 == len(thing):
+                return thing, "", ""
+        return thing, "", ""
+    return thing.partition(":")
+
+
 def _parse_record_reference(thing: object, context: str, *, any_table: bool = False) -> _RecordReference:
     """Read a ``table`` or ``table:id`` reference the way SurrealQL reads it inline.
 
@@ -313,7 +345,7 @@ def _parse_record_reference(thing: object, context: str, *, any_table: bool = Fa
     """
     if not isinstance(thing, str):
         raise ValueError(f"Invalid {context}: {thing!r} (expected a 'table' or 'table:id' string)")
-    table, sep, id_part = thing.partition(":")
+    table, sep, id_part = _split_record_reference(thing)
     if any_table:
         raw_table = _delimited_record_id(table, thing, context, "table")
         table = table if raw_table is None else raw_table
