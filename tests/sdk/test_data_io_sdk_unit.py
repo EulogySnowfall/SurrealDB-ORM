@@ -1617,6 +1617,86 @@ async def test_import_transport_error_is_e12c(http_conn: Callable[[Handler], HTT
     assert conn._inflight_rpcs == 0
 
 
+async def _start_early_import_server(response_bytes: bytes | None) -> tuple[asyncio.Server, int]:
+    async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            await reader.readuntil(b"\r\n\r\n")
+            if response_bytes is not None:
+                writer.write(response_bytes)
+                await writer.drain()
+        except (asyncio.IncompleteReadError, ConnectionError):
+            pass
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    server = await asyncio.start_server(handle, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    return server, port
+
+
+@pytest.mark.parametrize("source_kind", ["bytes", "path", "stream", "async_iter"])
+async def test_import_early_403_preserved_over_real_http(tmp_path: Path, source_kind: str) -> None:
+    body = json.dumps(FORBIDDEN).encode()
+    raw_response = (
+        f"HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n"
+    ).encode() + body
+    server, port = await _start_early_import_server(raw_response)
+
+    async def delayed_chunks() -> AsyncIterator[bytes]:
+        yield DUMP[:16]
+        await asyncio.sleep(0.05)
+        yield DUMP[16:]
+
+    if source_kind == "bytes":
+        source: bytes | Path | io.BytesIO | AsyncIterator[bytes] = DUMP
+    elif source_kind == "path":
+        dump_file = tmp_path / "dump.surql"
+        dump_file.write_bytes(DUMP)
+        source = dump_file
+    elif source_kind == "stream":
+        source = io.BytesIO(DUMP)
+    else:
+        source = delayed_chunks()
+
+    conn = HTTPConnection(f"http://127.0.0.1:{port}", namespace="test", database="test")
+    await conn.connect()
+    try:
+        with pytest.raises(DataImportError) as caught:
+            await conn.import_database(source)
+        error = caught.value
+        assert error.code == 403
+        assert FORBIDDEN["information"] in str(error)
+        assert conn._inflight_rpcs == 0
+    finally:
+        await conn.close()
+        server.close()
+        await server.wait_closed()
+
+
+async def test_import_connection_drop_over_real_http_reports_transport_error() -> None:
+    server, port = await _start_early_import_server(None)
+
+    async def delayed_chunks() -> AsyncIterator[bytes]:
+        yield DUMP[:16]
+        await asyncio.sleep(0.05)
+        yield DUMP[16:]
+
+    conn = HTTPConnection(f"http://127.0.0.1:{port}", namespace="test", database="test")
+    await conn.connect()
+    try:
+        with pytest.raises(DataImportError) as caught:
+            await conn.import_database(delayed_chunks())
+        error = caught.value
+        assert error.code is None
+        assert error.__cause__ is not None
+        assert conn._inflight_rpcs == 0
+    finally:
+        await conn.close()
+        server.close()
+        await server.wait_closed()
+
+
 async def test_import_transport_error_closes_the_opened_file(
     http_conn: Callable[[Handler], HTTPConnection], tmp_path: Path, thread_spy: list[str]
 ) -> None:

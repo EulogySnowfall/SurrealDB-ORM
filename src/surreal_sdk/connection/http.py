@@ -8,6 +8,8 @@ import asyncio
 import contextlib
 import logging
 import os
+import ssl
+import urllib.parse
 from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator, Sequence
 from contextvars import ContextVar
 from typing import IO, TYPE_CHECKING, Any, Literal, Protocol, Self
@@ -85,6 +87,134 @@ async def _pass_chunks(chunks: AsyncIterable[bytes]) -> AsyncGenerator[bytes, No
     """The caller's chunks as they come (an async generator, so httpx streams it)."""
     async for chunk in chunks:
         yield chunk
+
+
+async def _read_http11_response(reader: asyncio.StreamReader) -> httpx.Response:
+    """Read a single HTTP/1.1 response (headers and body) from ``reader``."""
+    while True:
+        raw_status = await reader.readuntil(b"\n")
+        status_line = raw_status.rstrip(b"\r\n")
+        parts = status_line.split(None, 2)
+        if len(parts) < 2 or not parts[0].startswith(b"HTTP/"):
+            raise httpx.RemoteProtocolError(f"Malformed HTTP status line: {status_line!r}")
+        status_code = int(parts[1])
+
+        raw_headers: list[tuple[bytes, bytes]] = []
+        while True:
+            line = await reader.readuntil(b"\n")
+            stripped = line.rstrip(b"\r\n")
+            if not stripped:
+                break
+            if b":" not in stripped:
+                raise httpx.RemoteProtocolError(f"Malformed HTTP header line: {stripped!r}")
+            name, value = stripped.split(b":", 1)
+            raw_headers.append((name.strip(), value.strip()))
+
+        if 100 <= status_code < 200:
+            continue
+
+        headers = httpx.Headers(raw_headers)
+        if "chunked" in headers.get("transfer-encoding", "").lower():
+            chunks: list[bytes] = []
+            while True:
+                size_line = await reader.readuntil(b"\n")
+                size = int(size_line.split(b";", 1)[0].strip(), 16)
+                if size == 0:
+                    while True:
+                        trailer = await reader.readuntil(b"\n")
+                        if not trailer.rstrip(b"\r\n"):
+                            break
+                    break
+                chunks.append(await reader.readexactly(size))
+                await reader.readexactly(2)
+            content = b"".join(chunks)
+        elif "content-length" in headers:
+            content = await reader.readexactly(int(headers["content-length"]))
+        else:
+            content = await reader.read()
+        return httpx.Response(status_code=status_code, headers=headers, content=content)
+
+
+async def _post_import_duplex(
+    base_url: str,
+    headers: dict[str, str],
+    body: AsyncGenerator[bytes, None],
+) -> httpx.Response:
+    """Stream chunked ``POST /import`` while reading the server's response concurrently.
+
+    If the server rejects the request up front (e.g. HTTP 403) and closes the
+    socket before reading the body, the concurrent reader captures the response
+    before further writes trigger a connection reset that discards it.
+    """
+    parsed = urllib.parse.urlsplit(base_url)
+    host = parsed.hostname or ""
+    use_ssl = parsed.scheme == "https"
+    port = parsed.port or (443 if use_ssl else 80)
+    base_path = (parsed.path or "").rstrip("/")
+    path = f"{base_path}/import"
+    ssl_ctx = ssl.create_default_context() if use_ssl else None
+
+    try:
+        reader, writer = await asyncio.open_connection(host, port, ssl=ssl_ctx)
+    except OSError as exc:
+        raise httpx.ConnectError(str(exc)) from exc
+
+    host_header = f"{host}:{port}" if parsed.port else host
+    req_lines = [
+        f"POST {path} HTTP/1.1",
+        f"Host: {host_header}",
+        "Transfer-Encoding: chunked",
+        "Connection: close",
+    ]
+    for name, value in headers.items():
+        req_lines.append(f"{name}: {value}")
+    header_bytes = ("\r\n".join(req_lines) + "\r\n\r\n").encode("ascii")
+
+    async def _write_body() -> None:
+        writer.write(header_bytes)
+        await writer.drain()
+        async for chunk in body:
+            if not chunk:
+                continue
+            writer.write(f"{len(chunk):x}\r\n".encode("ascii") + chunk + b"\r\n")
+            await writer.drain()
+        writer.write(b"0\r\n\r\n")
+        await writer.drain()
+
+    write_task = asyncio.create_task(_write_body())
+    read_task = asyncio.create_task(_read_http11_response(reader))
+    try:
+        done, _ = await asyncio.wait({write_task, read_task}, return_when=asyncio.FIRST_COMPLETED)
+        if read_task in done:
+            if not write_task.done():
+                write_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, OSError, httpx.TransportError):
+                await write_task
+            try:
+                return read_task.result()
+            except httpx.TransportError:
+                raise
+            except (OSError, EOFError, ValueError, asyncio.IncompleteReadError) as exc:
+                raise httpx.ReadError(str(exc)) from exc
+
+        write_exc = write_task.exception()
+        try:
+            return await read_task
+        except (OSError, EOFError, ValueError, asyncio.IncompleteReadError, httpx.TransportError) as read_exc:
+            if write_exc is not None:
+                raise httpx.WriteError(str(write_exc)) from write_exc
+            if isinstance(read_exc, httpx.TransportError):
+                raise
+            raise httpx.ReadError(str(read_exc)) from read_exc
+    finally:
+        for task in (write_task, read_task):
+            if not task.done():
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await task
+        writer.close()
+        with contextlib.suppress(Exception):
+            await writer.wait_closed()
 
 
 class HTTPConnection(BaseSurrealConnection):
@@ -990,9 +1120,7 @@ class HTTPConnection(BaseSurrealConnection):
                 (``Import failed: HTTP {code} - …``, e.g. 400 for a body
                 without ``OPTION IMPORT;``, 403 for a user without import
                 rights); or if the connection fails during the transfer
-                (``code`` is ``None``, the ``httpx`` error is ``__cause__``),
-                which is also what a server that rejects the request before
-                reading a large body looks like.
+                (``code`` is ``None``, the ``httpx`` error is ``__cause__``).
         """
         if not isinstance(source, (bytes, bytearray, memoryview, str, os.PathLike, AsyncIterable)) and not callable(
             getattr(source, "read", None)
@@ -1014,7 +1142,10 @@ class HTTPConnection(BaseSurrealConnection):
             else:
                 body = _read_chunks(source)
             try:
-                response = await client.post("/import", content=body, headers=self._import_headers, timeout=None)
+                if type(client._transport) is httpx.AsyncHTTPTransport and not client._mounts:
+                    response = await _post_import_duplex(self.url, self._import_headers, body)
+                else:
+                    response = await client.post("/import", content=body, headers=self._import_headers, timeout=None)
             except httpx.TransportError as exc:
                 raise DataImportError(
                     f"Import failed: the connection was closed during the upload ({exc!r}); the server stops "
