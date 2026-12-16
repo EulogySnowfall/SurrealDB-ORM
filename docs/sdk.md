@@ -1043,9 +1043,14 @@ change written after its start, and keeps polling. Prefer a versionstamp
 
 Finding "now" is a search over versionstamps, not over entries: exponential `SHOW
 CHANGES … LIMIT 1` probes until one is empty, then bisection. A versionstamp is the
-commit time in milliseconds shifted by 16 bits, so the number of probes follows the
-time the retained feed spans, not its size: a few entries written over one second
-take about 10 probes, twenty entries over a minute about 40, at most 130. Each probe
+commit time in milliseconds shifted by 16 bits (one millisecond is 2^16
+versionstamps), so the step only outgrows the gaps between entries once it has
+doubled many times. Until then each probe lands on the next entry. On a small feed
+that costs about two probes per entry: one to find each entry, then about as many
+to narrow down past the last one. Five entries take about 10 probes and twenty
+about 40, whatever time they span. The span only matters once the entries
+outnumber about 16 + log2(gap between them in milliseconds): a thousand entries
+written within one second take about 52. The total never exceeds 130. Each probe
 is a small request, sent one after the other. On a small feed this is more round
 trips than one plain read of the feed would take; it is the price of a bound that
 does not grow with a large feed. A read with `since=None` pays it once, when it
