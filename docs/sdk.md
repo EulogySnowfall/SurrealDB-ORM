@@ -796,8 +796,18 @@ The subscription survives a reconnect: once the session is restored, the
 connection re-creates the live query and `handle_change` keeps receiving its
 notifications, now under a new id (`conn.live_queries` lists the current ids).
 `conn.kill()` accepts the id `live()` returned or the current one, and a killed
-query is never re-created. `LiveQuery.subscribe()` behaves the same way; its
-`live_id` follows the re-created query, and `unsubscribe()` ends it.
+query is never re-created. If the `kill` request itself fails (the socket
+dropped, a timeout), the error reaches the caller but the callback is removed
+anyway: `conn.live_queries` no longer lists the id. `LiveQuery.subscribe()`
+behaves the same way; its `live_id` follows the re-created query, and
+`unsubscribe()` ends it.
+
+`conn.close()` drops every live subscription of the connection. A later
+`conn.connect()` starts with none, and a reconnect after it re-creates nothing
+registered before `close()`: subscribe again on the new session. A
+`LiveSelectStream` or `LiveQuery` bound to the closed connection receives
+nothing more; its `stop()` / `unsubscribe()` does no harm. A failed `connect()`
+and a reconnect that gives up keep the subscriptions.
 
 ### Live Select Stream (v0.5.0)
 
@@ -918,7 +928,10 @@ async with db.live_select(
 A subscription whose `LIVE SELECT` fails during the resubscribe (an error from
 the server, a timeout, the socket lost again) stays registered under its
 previous id and is retried by the next reconnect; until then it receives
-nothing. Stopping it (`stop()`, `kill()`, `unsubscribe()`) unregisters it, so
+nothing. Each such failure is logged as a `WARNING` on the
+`surreal_sdk.connection.websocket` logger, naming the table and the error
+(a subscription stopped while its re-creation is in flight is not).
+Stopping it (`stop()`, `kill()`, `unsubscribe()`) unregisters it, so
 it is never re-created after that. A notification that arrives in the same read
 as the `LIVE SELECT` reply, before the subscription knows its id, is held
 briefly and delivered once the id is registered.
