@@ -599,9 +599,10 @@ class WebSocketConnection(BaseSurrealConnection):
 
         Stops as soon as the session is lost again (the new socket ended), so
         the next reconnect attempt starts at once instead of after one timeout
-        per remaining subscription. Each failed re-creation is logged as a
-        ``WARNING`` naming the table and the error; it is not retried before
-        the next reconnect.
+        per remaining subscription. Each failed re-creation of a subscription
+        that is still registered is logged as a ``WARNING`` naming the table
+        and the error; it is not retried before the next reconnect. One stopped
+        while its re-creation was in flight is not warned about.
         """
         self._live_callbacks.clear()
 
@@ -613,8 +614,13 @@ class WebSocketConnection(BaseSurrealConnection):
             try:
                 new_id = await self._resubscribe_one(params, old_id)
             except Exception as exc:
-                # Still registered under old_id (unless it was stopped meanwhile):
-                # the next reconnect retries it. Until then it receives nothing.
+                # Read the registry, not the exception type: a timeout or a
+                # server error can race a stop() too. Only a subscription still
+                # registered under old_id is retried by the next reconnect (and
+                # receives nothing until then), so only that one is warned about.
+                if self._live_subscriptions.get(old_id) is not params:
+                    logger.debug("Live query on table %s was stopped during the resubscribe: %s", params.table, exc)
+                    continue
                 logger.warning(
                     "Live query on table %s was not re-created after the reconnect (retried on the next reconnect): %s",
                     params.table,

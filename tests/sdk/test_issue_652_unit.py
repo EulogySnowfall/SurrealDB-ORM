@@ -3,7 +3,9 @@
 1. ``_resubscribe_all()`` swallowed a failed re-creation without a trace: the
    subscription stayed registered for the next reconnect (#279), but nothing
    said it received nothing until then. It now logs one ``WARNING`` naming the
-   table and the error.
+   table and the error, only for a subscription still registered: one stopped
+   while its ``LIVE SELECT`` was in flight is never retried, so it is not warned
+   about (whatever the error, since a server error can race a stop too).
 2. ``kill()`` removed the callback only after its ``kill`` RPC returned, so a
    ``kill`` that failed (socket gone, timeout) left the callback in
    ``_live_callbacks``: ``live_queries`` kept listing the id and a notification
@@ -150,6 +152,86 @@ class TestFailedResubscribeIsLogged:
 
         assert [r for r in caplog.records if r.name == LOGGER] == []
         assert list(conn._live_subscriptions) == ["live-2"]
+
+
+class _GatedServer(_FakeServer):
+    """A ``_FakeServer`` whose ``LIVE SELECT`` replies wait, after the first one, until ``release()``."""
+
+    def __init__(self, conn: WebSocketConnection, *replies: str | None) -> None:
+        super().__init__(conn, *replies)
+        self.entered = asyncio.Event()
+        self._gate = asyncio.Event()
+
+    def release(self) -> None:
+        self._gate.set()
+
+    async def query(self, sql: str, vars: dict[str, Any] | None = None) -> QueryResponse:
+        if self.queries:  # Only the re-creation waits, not the first LIVE SELECT
+            self.entered.set()
+            await self._gate.wait()
+        return await super().query(sql, vars)
+
+
+async def _stop_while_resubscribing(conn: WebSocketConnection, server: _GatedServer, stop: Callable[[], Any]) -> None:
+    """Run ``_resubscribe_all()``, call *stop* while its ``LIVE SELECT`` is in flight, then let it finish."""
+    task = asyncio.create_task(conn._resubscribe_all())
+    await asyncio.wait_for(server.entered.wait(), timeout=5.0)
+    await stop()
+    server.release()
+    await asyncio.wait_for(task, timeout=5.0)
+
+
+class TestStoppedDuringTheResubscribeIsNotWarned:
+    """A subscription stopped while its re-creation is in flight is not retried, so no WARNING says it is."""
+
+    async def test_a_stream_stopped_while_its_live_select_is_in_flight(self, caplog: pytest.LogCaptureFixture) -> None:
+        conn = WebSocketConnection("ws://localhost:8000", "ns", "db")
+        server = _GatedServer(conn, "live-1", "live-2")
+        stream = LiveSelectStream(conn, TABLE)
+        await stream.start()
+
+        with caplog.at_level(logging.DEBUG, logger=LOGGER):
+            await _stop_while_resubscribing(conn, server, stream.stop)
+
+        assert _resubscribe_warnings(caplog) == []
+        assert conn._live_subscriptions == {}
+        # The re-created query was ended, not adopted.
+        assert server.killed == ["live-1", "live-2"]
+
+    async def test_a_query_killed_by_its_first_id_while_its_live_select_is_in_flight(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        conn = WebSocketConnection("ws://localhost:8000", "ns", "db")
+        server = _GatedServer(conn, "live-1", "live-2")
+        assert await conn.live(TABLE, _Recorder()) == "live-1"
+
+        with caplog.at_level(logging.DEBUG, logger=LOGGER):
+            await _stop_while_resubscribing(conn, server, lambda: conn.kill("live-1"))
+
+        assert _resubscribe_warnings(caplog) == []
+        assert conn._live_subscriptions == {}
+        assert conn._live_callbacks == {}
+        assert server.killed == ["live-1", "live-2"]
+
+    async def test_a_server_error_that_races_a_stop_is_not_warned_either(self, caplog: pytest.LogCaptureFixture) -> None:
+        conn = WebSocketConnection("ws://localhost:8000", "ns", "db")
+        server = _GatedServer(conn, "live-1", None)
+        unsubscribed: list[str] = []
+        query = LiveQuery(conn, TABLE)
+        await query.subscribe(_Recorder())
+
+        async def unsubscribe() -> None:
+            await query.unsubscribe()
+            unsubscribed.append("done")
+
+        with caplog.at_level(logging.DEBUG, logger=LOGGER):
+            await _stop_while_resubscribing(conn, server, unsubscribe)
+
+        assert unsubscribed == ["done"]
+        # The error is the server's (no live id), not "stopped": the registry decides.
+        assert _resubscribe_warnings(caplog) == []
+        assert conn._live_subscriptions == {}
+        assert server.killed == ["live-1"]
 
 
 # --------------------------------------------------------------------------- item 2

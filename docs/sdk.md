@@ -929,7 +929,8 @@ A subscription whose `LIVE SELECT` fails during the resubscribe (an error from
 the server, a timeout, the socket lost again) stays registered under its
 previous id and is retried by the next reconnect; until then it receives
 nothing. Each such failure is logged as a `WARNING` on the
-`surreal_sdk.connection.websocket` logger, naming the table and the error.
+`surreal_sdk.connection.websocket` logger, naming the table and the error
+(a subscription stopped while its re-creation is in flight is not).
 Stopping it (`stop()`, `kill()`, `unsubscribe()`) unregisters it, so
 it is never re-created after that. A notification that arrives in the same read
 as the `LIVE SELECT` reply, before the subscription knows its id, is held
