@@ -2486,6 +2486,7 @@ class QuerySet(Generic[T]):
         # ── Cache: check for hit ────────────────────────────────────────
         cache_key: str | None = None
         cache_connection: ConnectionIdentity | None = None
+        cache_generations: dict[str, int] | None = None
         if self._cache_ttl is not None:
             from .cache import QueryCache
 
@@ -2505,6 +2506,10 @@ class QuerySet(Generic[T]):
             # The same query on two databases must not share an entry (#297).
             cache_connection = QueryCache._connection_identity(self.model)
             cache_key = QueryCache.make_key(query, key_vars, self._model_table, connection=cache_connection)
+            # Captured before the query is sent: a write that drops the table
+            # while the query is in flight moves the generation, and set()
+            # then refuses the reply, which may predate the write.
+            cache_generations = QueryCache._capture_generations(self._model_table)
             cached = QueryCache.get(cache_key)
             if cached is not None:
                 return cached  # type: ignore[no-any-return]
@@ -2564,7 +2569,14 @@ class QuerySet(Generic[T]):
         if cache_key is not None:
             from .cache import QueryCache
 
-            QueryCache.set(cache_key, parsed, self._model_table, self._cache_ttl, connection=cache_connection)
+            QueryCache.set(
+                cache_key,
+                parsed,
+                self._model_table,
+                self._cache_ttl,
+                connection=cache_connection,
+                generations=cache_generations,
+            )
 
         return parsed  # type: ignore[return-value]
 
@@ -3751,9 +3763,10 @@ class QuerySet(Generic[T]):
                 ``select()``, ``values()``, ``annotate()``, ``fetch()``,
                 ``select_related()``, ``prefetch_related()``, ``cache()``,
                 ``similar_to()``, ``search()``, ``nearby()``, ``traverse()``
-                or ``reachable_from()``; if a ``.variables()`` name starts
-                with ``_x_``; if ``batch_size`` is below 1; while iterating,
-                on a JSON-protocol connection.
+                or ``reachable_from()``; if ``batch_size`` is below 1; while
+                iterating, on a JSON-protocol connection. (A ``.variables()``
+                name starting with ``_`` is refused by ``.variables()`` itself,
+                before any export.)
             TypeError: If ``batch_size`` is not an ``int``.
             DataFormatError: While iterating, if a value cannot be written
                 losslessly (a geometry, a range, ...).
