@@ -1,6 +1,6 @@
 # SurrealDB-ORM Roadmap
 
-> Planning document for future ORM features - Last updated: November 2026 (0.39.0)
+> Planning document for future ORM features - Last updated: December 2026 (0.40.0)
 
 ---
 
@@ -41,11 +41,12 @@
 | 0.37.0  | Released | ML & Data: JSONL import/export, DB dump/restore            |
 | 0.38.0  | Released | Advanced Queries: element filters, nested path annotations |
 | 0.39.0  | Released | File Storage: buckets, `FileRef`, `FileField`/`ImageField` |
+| 0.40.0  | Released | SurrealDB 4.x on `main` (floor 4.0), migration release     |
 
 **Release lines.** `v2` (0.21.x, SurrealDB 2.x) is no longer maintained from 0.39.0; 0.21.62 is its last release, and
 SurrealDB 2.x users should move to [SurrealDB-ORM-lite](https://github.com/EulogySnowfall/SurrealDB-ORM-lite).
-0.40.0 is the first release for SurrealDB 4.x on `main`; SurrealDB 3.x support continues on a permanent `v3` branch,
-cut from `main` right after 0.39.0 (bug and security fixes only).
+0.40.0 is the first release for SurrealDB 4.x on `main`; SurrealDB 3.x support continues on the permanent `v3` branch,
+cut from `main` after 0.39.0, which releases the 0.39.x series from 0.39.10 (bug and security fixes only).
 
 ---
 
@@ -1399,7 +1400,7 @@ WebSocket client.
 
 **Not in 0.39.0:** declarative bucket definitions picked up by `makemigrations`, streaming uploads (whole payloads are
 held in memory), file contents in `dump_database()`. Stable buckets on SurrealDB 4.x (no experimental flag, mandatory
-`BACKEND`) are tracked in [#586](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/586).
+`BACKEND`) shipped in 0.40.0 ([#586](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/586)).
 
 ---
 
@@ -1719,20 +1720,53 @@ await User.objects().bulk_upsert(
 
 ### SurrealDB 4.x (from 0.40.0)
 
-`main` moves to SurrealDB 4.x with 0.40.0; SurrealDB 3.x support continues on the permanent `v3` branch, cut from
-`main` right after 0.39.0 (bug and security fixes only). `v2` (SurrealDB 2.x) is no longer maintained from 0.39.0.
+`main` moved to SurrealDB 4.x with 0.40.0; SurrealDB 3.x support continues on the permanent `v3` branch, cut from
+`main` after 0.39.0 (0.39.x, bug and security fixes only). `v2` (SurrealDB 2.x) is no longer maintained from 0.39.0.
 
 | Version | Focus                                        | Epic                                                            |
 | ------- | -------------------------------------------- | --------------------------------------------------------------- |
-| 0.40.0  | SurrealDB 4.x (floor 4.0, migration only)    | [#581](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/581) |
+| 0.40.0  | SurrealDB 4.x (floor 4.0, migration only) (Done) | [#581](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/581) |
+| 0.40.1  | Drop 3.x-era workarounds (patch, no API change) | [#716](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/716) |
 | 0.41.0  | Schema evolution on 4.x                      | [#591](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/591) |
 | 0.42.0  | Transactions & named types                   | [#593](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/593) |
 | 0.43.0  | Embedded engine                              | [#594](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/594) |
 | 0.44.0  | CBOR v2 and temporal types                   | [#595](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/595) |
 | 0.45.0  | Composite record ids and materialized references | [#596](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/596) |
+| 0.46.0  | Files on SurrealDB 4.x                       | [#715](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/715) |
 
-Smaller 4.x features (`SPATIAL` index, `order_by()` on a vector distance, ...) ship once 0.40.0 is out:
+Smaller 4.x features (`SPATIAL` index, `order_by()` on a vector distance, ...) ship after 0.40.0:
 [#592](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/592).
+
+#### v0.40.0 — SurrealDB 4.x on `main` (Released)
+
+Shipped in 0.40.0 ([#581](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/581) via #717): pin 4.0.1, floor 4.0; CI, compose, the version monitor and the
+pre-release canary on the 4.x line ([#582](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/582)); `first()` orders by `id` without `order_by()`
+([#583](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/583)); `SchemaChangeRefusedError` and `SchemaState.compatibility` for compatibility level 4
+([#584](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/584)); one index kind per `CreateIndex`, checked before `migrate()` / `upgrade()` send anything
+([#585](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/585)); `BACKEND 'global://'` for `backend=None` buckets and `FileInfo.etag`, file storage stable without
+the experimental flag ([#586](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/586)); `/import` 422 already reported since 0.37.0 ([#587](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/587)); 4.x test
+expectations ([#588](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/588)); the [upgrade guide](upgrading-to-surrealdb-4.md) ([#589](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/589)); notebook
+sections ([#590](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/590), [#660](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/660)).
+
+**Deferred items and their slots:**
+
+| Deferred item | Slot | Issue |
+| --- | --- | --- |
+| `MigrateExistingRows` operation; `makemigrations` proposes it / warns at level 4; `ALTER TABLE … REMOVE UNDECLARED FIELDS`; `UNIQUE NULLS NOT DISTINCT` | 0.41.0 | [#591](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/591) |
+| Populated SCHEMALESS → SCHEMAFULL: define the fields before the switch, or propose `MIGRATE EXISTING ROWS … FALLBACK` | 0.41.0 | [#711](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/711) |
+| Read `INFO FOR TABLE` `migrations` (verification failures, undeclared fields, running migrations) and report them | 0.41.0 | [#712](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/712) |
+| Keep hand-defined element sub-fields (`tags.*`) across a parent retype that derives no element | 0.41.0 | [#713](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/713) |
+| `TYPE RELATION` on a populated table: named error and a `makemigrations` warning | 0.41.0 | [#714](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/714) |
+| Isolation / read-only transactions; `DEFINE TYPE`; sized numbers | 0.42.0 | [#593](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/593) |
+| Embedded engine | 0.43.0 | [#594](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/594) |
+| CBOR v2, `date` / `time` / `interval` / `bigdecimal` | 0.44.0 | [#595](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/595) |
+| Composite record ids; `REFERENCE … MATERIALIZE INTO` | 0.45.0 | [#596](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/596) |
+| `SPATIAL`, `order_by()` on a vector distance, `only()` / `defer()`, `SECURITY INVOKER`, `trace`, scoped HTTP paths | after 0.40.0 (small features) | [#592](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/592) |
+| `QuerySet.last()` (`ORDER BY id DESC`) | with #592 | [#592](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/592) checklist |
+| `RelationQuerySet.first()` / `RelationManager.first()` ordered by `id` with `LIMIT 1` | with #592 | [#592](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/592) checklist |
+| Files on 4.x: bucket level `ON NAMESPACE` / `ROOT`, `iter_files(delimiter=)`, presigned URLs, HTTP `/bucket` routes | 0.46.0 | [#715](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/715) |
+| Drop 3.x-era workarounds (`Subquery` `LET` prelude, 3.2 test branches, `_render_element_types()` simplification) | 0.40.1 | [#716](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/716) |
+| Remove `FilesNotEnabledError` (3.x only) | a future major release | not planned yet |
 
 SurrealML inference, planned for 0.37.0, is not shipped: it cannot be used on the official SurrealDB 3.x
 images. It is in the backlog ([#450](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/450)).
@@ -1830,7 +1864,11 @@ images. It is in the backlog ([#450](https://github.com/EulogySnowfall/SurrealDB
 | SDK file_* methods, FileRef   | 0.39.0  | High     | Done    | SDK                  |
 | ORM upload/download helpers   | 0.39.0  | Medium   | Done    | FileField + SDK      |
 | Bucket introspection          | 0.39.0  | Medium   | Done    | DatabaseIntrospector |
-| SurrealDB 4.x migration       | 0.40.0  | High     | Planned | `v3` branch cut      |
+| SurrealDB 4.x migration       | 0.40.0  | High     | Done    | `v3` branch cut      |
+| first() ordered by id         | 0.40.0  | High     | Done    | QuerySet             |
+| SchemaChangeRefusedError      | 0.40.0  | High     | Done    | Migrations           |
+| One index kind per CreateIndex | 0.40.0 | Medium   | Done    | Migrations           |
+| Global bucket BACKEND, etag   | 0.40.0  | Medium   | Done    | File Storage         |
 
 ---
 
