@@ -695,11 +695,18 @@ async def test_a_hand_defined_element_survives_define_table_and_an_unrelated_alt
 @pytest.mark.integration
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("kind", "column"), UNTYPED_LISTS)
-async def test_rolling_back_a_narrowing_keeps_a_hand_defined_element(migrations_dir: Path, kind: str, column: str) -> None:
-    """``array<any>`` → ``array<string>`` and back: ``tags.*`` stays ``string``.
+async def test_on_4x_rolling_back_a_narrowing_drops_a_hand_defined_element(
+    migrations_dir: Path, kind: str, column: str
+) -> None:
+    """``array<any>`` → ``array<string>`` and back: SurrealDB 4.x removes the hand-defined ``tags.*``.
 
-    Restoring an untyped non-optional column must not widen ``tags.*``: the
-    server would not have derived one, so the one there is the user's.
+    The ORM never widens ``tags.*`` when it restores an untyped column (it
+    emits no element statement there). The server does the rest: on 4.x an
+    ``ALTER FIELD`` re-derives the element sub-fields from the parent's new
+    type, and when that type derives none (``array<any>``) it removes the
+    existing ``tags.*``, hand-defined or not. The narrowing step keeps the
+    handmade one (``array<string>`` derives ``string``, its ASSERT survives).
+    3.x left ``tags.*`` as it was in both directions.
     """
     _, handmade = await _handmade_element(kind, column)
 
@@ -711,8 +718,8 @@ async def test_rolling_back_a_narrowing_keeps_a_hand_defined_element(migrations_
 
     await executor.rollback("")
 
-    assert (await _fields(TAGGED))["tags.*"] == handmade
-    assert await _write_errors(f"CREATE {TAGGED}:refused SET tags = [1];") != []
+    assert "tags.*" not in (await _fields(TAGGED))
+    assert await _write_errors(f"CREATE {TAGGED}:accepted SET tags = [1];") == []
 
 
 # ------------------------------------------------- FLEXIBLE on an array of objects
@@ -835,12 +842,14 @@ async def test_an_unrelated_alteration_of_a_flexible_union_column(
 ) -> None:
     """A COMMENT-only AlterField, and its rollback, on a FLEXIBLE column.
 
-    The server derives FLEXIBLE on a level that holds no object here
-    (``int FLEXIBLE``, ``any FLEXIBLE``), and refuses a bare ``TYPE int`` on
-    it: every alteration of such a column failed, whatever it changed.
+    SurrealDB 3.x derived FLEXIBLE on a level that holds no object here
+    (``int FLEXIBLE``, ``any FLEXIBLE``) and refused a bare ``TYPE int`` on
+    it: every alteration of such a column failed, whatever it changed. 4.x
+    derives nothing under a union; the alteration and its rollback must still
+    succeed.
     """
     await _query(f"DEFINE TABLE {ITEMS} SCHEMAFULL; DEFINE FIELD items ON {ITEMS} TYPE {column} FLEXIBLE;")
-    assert "FLEXIBLE" in (await _fields(ITEMS))[level], "precondition: the server derives FLEXIBLE on that level"
+    assert level not in (await _fields(ITEMS)), "precondition: SurrealDB 4.x derives nothing under a union"
 
     op = AlterField.from_field_states(
         ITEMS,

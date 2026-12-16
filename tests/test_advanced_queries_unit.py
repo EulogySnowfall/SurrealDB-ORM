@@ -1201,7 +1201,7 @@ class TestExecAttaches:
         qs = _orders().annotate(big=FieldPath("items").first())
         with patch.object(QuerySet, "_execute_query", new=AsyncMock(return_value=[_row(big={"sku": "a"})])) as run:
             order = await qs.first()
-        run.assert_awaited_once_with("SELECT *, items[0] AS big FROM aqu_order LIMIT 1;")
+        run.assert_awaited_once_with("SELECT *, items[0] AS big FROM aqu_order ORDER BY id LIMIT 1;")
         assert order.big == {"sku": "a"}  # type: ignore[attr-defined]
 
     async def test_alias_keys_never_reach_the_model(self) -> None:

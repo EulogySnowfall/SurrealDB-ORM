@@ -1,10 +1,10 @@
 """Integration tests for file storage (0.39.0).
 
-File storage is an experimental SurrealDB capability on 3.2 and 3.3: the server
-must be started with ``--allow-experimental=files``. The module first probes
-it (``DEFINE BUCKET`` then ``REMOVE BUCKET`` in one request): on a flagless
-server every test here is skipped, unless ``SORM_REQUIRE_FILES=1`` (CI, the
-SurrealDB monitors) makes that a failure.
+SurrealDB 4.x has file storage natively; 3.2 and 3.3 needed the server to be
+started with ``--allow-experimental=files``. The module still probes the
+capability first (``DEFINE BUCKET`` then ``REMOVE BUCKET`` in one request): on a
+server without it every test here is skipped, unless ``SORM_REQUIRE_FILES=1``
+(CI, the SurrealDB monitors) makes that a failure.
 
 The tests share the suite's ``test``/``test`` database, where a leftover bucket
 would show up in every later introspection test. So the probe removes its

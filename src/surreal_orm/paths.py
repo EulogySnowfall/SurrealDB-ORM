@@ -199,11 +199,16 @@ class FieldPath:
         return self._then(_IndexStep(0))
 
     def last(self) -> FieldPath:
-        """``[$]`` — the last element of the current value."""
+        """``[$]`` — the last element of the current value.
+
+        On a value that is not an array, SurrealDB 4.x returns NONE.
+        """
         return self._then(_IndexStep("$"))
 
     def at(self, index: int) -> FieldPath:
         """``[index]`` — one element of the current value.
+
+        On a value that is not an array, SurrealDB 4.x returns NONE.
 
         Raises:
             TypeError: If ``index`` is not an ``int`` (a ``bool`` included).

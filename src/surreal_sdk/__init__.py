@@ -84,7 +84,7 @@ from .types import (
 )
 from .utils import find_param_references, substitute_params
 
-__version__ = "0.39.9"
+__version__ = "0.40.0"
 __all__ = [
     # Connections
     "BaseSurrealConnection",
@@ -112,7 +112,7 @@ __all__ = [
     "Table",
     "Duration",
     "cbor_is_available",
-    # File storage (experimental, --allow-experimental=files)
+    # File storage
     "FileRef",
     "FileInfo",
     # Response Types

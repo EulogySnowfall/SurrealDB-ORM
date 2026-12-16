@@ -13,13 +13,13 @@ services:
   # Data is lost when the container stops — clean slate every time.
   # =============================================================================
   surrealdb:
-    image: surrealdb/surrealdb:v3.3.5
+    image: surrealdb/surrealdb:v4.0.1
     container_name: surrealdb-orm
     ports:
       - "8000:8000"
-    # File storage (0.39.0) is an experimental SurrealDB capability: without
-    # this flag DEFINE BUCKET is a parse error and every file::* call fails.
-    command: start --log warn --user root --pass root --allow-experimental=files memory
+    # File storage is stable on SurrealDB 4.x: no flag. 4.x refuses
+    # --allow-experimental=files and does not start with it.
+    command: start --log warn --user root --pass root memory
     networks:
       - surrealdb-net
 
@@ -28,7 +28,7 @@ services:
   # Activated with: docker compose --profile cluster up -d
   # =============================================================================
   surrealdb-node1:
-    image: surrealdb/surrealdb:v3.3.5
+    image: surrealdb/surrealdb:v4.0.1
     container_name: surrealdb-node1
     ports:
       - "8002:8000"
@@ -39,7 +39,7 @@ services:
       - surrealdb-net
 
   surrealdb-node2:
-    image: surrealdb/surrealdb:v3.3.5
+    image: surrealdb/surrealdb:v4.0.1
     container_name: surrealdb-node2
     ports:
       - "8003:8000"
@@ -50,7 +50,7 @@ services:
       - surrealdb-net
 
   surrealdb-node3:
-    image: surrealdb/surrealdb:v3.3.5
+    image: surrealdb/surrealdb:v4.0.1
     container_name: surrealdb-node3
     ports:
       - "8004:8000"

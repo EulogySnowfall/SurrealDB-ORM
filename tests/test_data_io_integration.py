@@ -772,7 +772,7 @@ async def test_restoring_the_same_dump_again_is_e12a(
         await target.import_database(path.read_bytes())
 
     error = caught.value
-    assert error.code in (200, 422)  # 422 on 3.3, 200 on 3.2 (M10)
+    assert error.code == 422  # the /import status for failed statements on 4.x (and 3.3)
     assert str(error).startswith(f"Import failed: {len(error.errors)} statement(s) rejected; first: ")
     assert all("already exists" in message for message in error.errors), error.errors
     assert await _texts(target, _rows_sql(*RESTORED)) == rows
@@ -833,7 +833,7 @@ async def test_an_existing_row_fails_its_insert_only_e12a(
         await target.import_database(path)
 
     error = caught.value
-    assert error.code in (200, 422)
+    assert error.code == 422
     assert error.errors == [f"Database record `{R_PEOPLE}:1` already exists"]
     people, places, edges = await _texts(target, _rows_sql(*RESTORED))
     assert [(row["id"], row["name"]) for row in people] == [(f"{R_PEOPLE}:1", "kept")]  # its INSERT failed whole

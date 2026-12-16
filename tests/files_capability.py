@@ -1,10 +1,11 @@
 """Skip-or-fail decision for the file storage integration tests.
 
-Not a test module. SurrealDB 3.2 and 3.3 keep file storage behind
-``--allow-experimental=files``. The integration tests probe the capability
-once per module; without it they skip, unless ``SORM_REQUIRE_FILES=1`` (CI,
-the SurrealDB monitors, the team's test runner) asks them to fail, so a
-missing flag can never turn the file tests into a green skip there.
+Not a test module. SurrealDB 4.x has file storage natively; SurrealDB 3.2
+and 3.3 kept it behind ``--allow-experimental=files``. The integration tests
+still probe the capability once per module; without it they skip, unless
+``SORM_REQUIRE_FILES=1`` (CI, the SurrealDB monitors, the team's test runner)
+asks them to fail, so a server without file storage can never turn the file
+tests into a green skip there.
 
 The decision is a pure function of the probe's error text, unit-tested
 without a server (``tests/test_file_storage_unit.py``).

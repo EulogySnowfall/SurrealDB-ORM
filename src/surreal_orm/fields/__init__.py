@@ -46,7 +46,7 @@ __all__ = [
     "VectorField",
     "is_vector_field",
     "get_vector_info",
-    # File fields (experimental: SurrealDB files capability)
+    # File fields
     "FileField",
     "ImageField",
     "is_file_field",

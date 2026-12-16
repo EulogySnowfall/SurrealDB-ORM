@@ -22,6 +22,7 @@ A custom Python SDK for SurrealDB with HTTP and WebSocket support.
   - [Reading and Exporting a Table](#reading-and-exporting-a-table)
   - [Importing JSON Lines](#importing-json-lines)
   - [Database Dump and Restore](#database-dump-and-restore)
+- [File Storage](#file-storage)
 - [Durations](#durations)
 - [Typed Functions API](#typed-functions-api)
   - [Built-in Functions](#built-in-functions)
@@ -606,12 +607,45 @@ raises `ConnectionError` and leaves the bytes already written in the file.
   the dump's statements created it and wrote rows. `import_database()` runs no DDL; create the database first
   (the ORM's connections create it on connect).
 - Errors raise `DataImportError`: `Import failed: {k} statement(s) rejected; first: ...` with every message in
-  `.errors` and the HTTP status in `.code` (422 on 3.3, 200 on 3.2); `Import failed: HTTP {code} - ...` for another
+  `.errors` and the HTTP status in `.code` (422 on SurrealDB 4.x, as on 3.3); `Import failed: HTTP {code} - ...` for another
   status; and, with `.code=None`, when the connection closes during the upload, which is how the server answers a
   large body it rejects up front.
 - Both transfers have no client timeout and count as in flight, so `reconnect()` waits for them (up to its drain
   timeout). There is no transient-`401` re-mint: a rejected token is raised with `code=401`. The server accepts an
   import body up to 4 GiB.
+
+---
+
+## File Storage
+
+Every connection (HTTP, WebSocket, pooled) reads and writes files in SurrealDB buckets. File storage is stable on
+SurrealDB 4.x: start the server **without** `--allow-experimental=files`, which SurrealDB 4.x refuses (it does not
+start). Files need the CBOR protocol (the default) and are not transactional.
+
+```python
+from surreal_sdk import FileInfo, FileRef
+
+await db.query("DEFINE BUCKET docs BACKEND 'memory' PERMISSIONS WHERE $action INSIDE ['get', 'head'];")
+
+ref = FileRef("docs", "/notes/hello.txt")      # f"docs:/notes/hello.txt", CBOR tag 55
+await db.file_put(ref, b"Hello")
+data = await db.file_get(ref)                   # b"Hello", or None
+info = await db.file_head(ref)                  # FileInfo, or None
+info.size, info.updated, info.etag              # 5, a datetime, the entity tag (a str, quotes included)
+files = await db.file_list("docs", prefix="/notes/")
+async for info in db.iter_files("docs", prefix="/notes/"):
+    ...
+await db.file_delete(ref)
+```
+
+- `FileInfo.etag` is the backend's entity tag as SurrealDB 4.x reports it, quotes included; `None` when the server
+  sends none. It takes no part in equality or hashing: two `FileInfo` with the same file, size and update time are
+  equal, a `FileInfo` built by hand included.
+- `file_put()` checks the request size against `max_request_size` (4 MiB over HTTP, 128 MiB over WebSocket, as the
+  server's own limits) before sending and raises `PayloadTooLargeError`.
+- `FilesNotEnabledError` is raised only by a SurrealDB 3.x server started without `--allow-experimental=files`;
+  SurrealDB 4.x never reports it.
+- A bucket defined without `PERMISSIONS` is readable and writable by every record user.
 
 ---
 
