@@ -8,8 +8,6 @@ import asyncio
 import contextlib
 import logging
 import os
-import ssl
-import urllib.parse
 from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator, Sequence
 from contextvars import ContextVar
 from typing import IO, TYPE_CHECKING, Any, Literal, Protocol, Self
@@ -69,6 +67,15 @@ type DumpSource = str | os.PathLike[str] | bytes | SupportsReadBytes | AsyncIter
 #: Size of the chunks ``import_database()`` reads from a path, a stream or ``bytes``.
 _IMPORT_CHUNK_SIZE = 64 * 1024
 
+#: Body of the permission check ``import_database()`` sends before the dump.
+#: The server answers a ``POST /import`` it refuses on the request alone (no
+#: import rights, rejected token) without reading the body, then drops the
+#: connection; with a large body still being sent, the client sees the reset
+#: instead of the ``403``. A body this small is always read in full, so the
+#: refusal comes back as a response. The option alone runs nothing: ``200``
+#: with ``[]`` for a user allowed to import (measured on 3.3.5 and 4.0.1).
+_IMPORT_PREFLIGHT_BODY = b"OPTION IMPORT;\n"
+
 
 async def _read_chunks(stream: SupportsReadBytes) -> AsyncGenerator[bytes, None]:
     """``stream``'s bytes in chunks of ``_IMPORT_CHUNK_SIZE``, each read in a worker thread."""
@@ -87,134 +94,6 @@ async def _pass_chunks(chunks: AsyncIterable[bytes]) -> AsyncGenerator[bytes, No
     """The caller's chunks as they come (an async generator, so httpx streams it)."""
     async for chunk in chunks:
         yield chunk
-
-
-async def _read_http11_response(reader: asyncio.StreamReader) -> httpx.Response:
-    """Read a single HTTP/1.1 response (headers and body) from ``reader``."""
-    while True:
-        raw_status = await reader.readuntil(b"\n")
-        status_line = raw_status.rstrip(b"\r\n")
-        parts = status_line.split(None, 2)
-        if len(parts) < 2 or not parts[0].startswith(b"HTTP/"):
-            raise httpx.RemoteProtocolError(f"Malformed HTTP status line: {status_line!r}")
-        status_code = int(parts[1])
-
-        raw_headers: list[tuple[bytes, bytes]] = []
-        while True:
-            line = await reader.readuntil(b"\n")
-            stripped = line.rstrip(b"\r\n")
-            if not stripped:
-                break
-            if b":" not in stripped:
-                raise httpx.RemoteProtocolError(f"Malformed HTTP header line: {stripped!r}")
-            name, value = stripped.split(b":", 1)
-            raw_headers.append((name.strip(), value.strip()))
-
-        if 100 <= status_code < 200:
-            continue
-
-        headers = httpx.Headers(raw_headers)
-        if "chunked" in headers.get("transfer-encoding", "").lower():
-            chunks: list[bytes] = []
-            while True:
-                size_line = await reader.readuntil(b"\n")
-                size = int(size_line.split(b";", 1)[0].strip(), 16)
-                if size == 0:
-                    while True:
-                        trailer = await reader.readuntil(b"\n")
-                        if not trailer.rstrip(b"\r\n"):
-                            break
-                    break
-                chunks.append(await reader.readexactly(size))
-                await reader.readexactly(2)
-            content = b"".join(chunks)
-        elif "content-length" in headers:
-            content = await reader.readexactly(int(headers["content-length"]))
-        else:
-            content = await reader.read()
-        return httpx.Response(status_code=status_code, headers=headers, content=content)
-
-
-async def _post_import_duplex(
-    base_url: str,
-    headers: dict[str, str],
-    body: AsyncGenerator[bytes, None],
-) -> httpx.Response:
-    """Stream chunked ``POST /import`` while reading the server's response concurrently.
-
-    If the server rejects the request up front (e.g. HTTP 403) and closes the
-    socket before reading the body, the concurrent reader captures the response
-    before further writes trigger a connection reset that discards it.
-    """
-    parsed = urllib.parse.urlsplit(base_url)
-    host = parsed.hostname or ""
-    use_ssl = parsed.scheme == "https"
-    port = parsed.port or (443 if use_ssl else 80)
-    base_path = (parsed.path or "").rstrip("/")
-    path = f"{base_path}/import"
-    ssl_ctx = ssl.create_default_context() if use_ssl else None
-
-    try:
-        reader, writer = await asyncio.open_connection(host, port, ssl=ssl_ctx)
-    except OSError as exc:
-        raise httpx.ConnectError(str(exc)) from exc
-
-    host_header = f"{host}:{port}" if parsed.port else host
-    req_lines = [
-        f"POST {path} HTTP/1.1",
-        f"Host: {host_header}",
-        "Transfer-Encoding: chunked",
-        "Connection: close",
-    ]
-    for name, value in headers.items():
-        req_lines.append(f"{name}: {value}")
-    header_bytes = ("\r\n".join(req_lines) + "\r\n\r\n").encode("ascii")
-
-    async def _write_body() -> None:
-        writer.write(header_bytes)
-        await writer.drain()
-        async for chunk in body:
-            if not chunk:
-                continue
-            writer.write(f"{len(chunk):x}\r\n".encode("ascii") + chunk + b"\r\n")
-            await writer.drain()
-        writer.write(b"0\r\n\r\n")
-        await writer.drain()
-
-    write_task = asyncio.create_task(_write_body())
-    read_task = asyncio.create_task(_read_http11_response(reader))
-    try:
-        done, _ = await asyncio.wait({write_task, read_task}, return_when=asyncio.FIRST_COMPLETED)
-        if read_task in done:
-            if not write_task.done():
-                write_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError, OSError, httpx.TransportError):
-                await write_task
-            try:
-                return read_task.result()
-            except httpx.TransportError:
-                raise
-            except (OSError, EOFError, ValueError, asyncio.IncompleteReadError) as exc:
-                raise httpx.ReadError(str(exc)) from exc
-
-        write_exc = write_task.exception()
-        try:
-            return await read_task
-        except (OSError, EOFError, ValueError, asyncio.IncompleteReadError, httpx.TransportError) as read_exc:
-            if write_exc is not None:
-                raise httpx.WriteError(str(write_exc)) from write_exc
-            if isinstance(read_exc, httpx.TransportError):
-                raise
-            raise httpx.ReadError(str(read_exc)) from read_exc
-    finally:
-        for task in (write_task, read_task):
-            if not task.done():
-                task.cancel()
-                with contextlib.suppress(asyncio.CancelledError, Exception):
-                    await task
-        writer.close()
-        with contextlib.suppress(Exception):
-            await writer.wait_closed()
 
 
 class HTTPConnection(BaseSurrealConnection):
@@ -1098,10 +977,25 @@ class HTTPConnection(BaseSurrealConnection):
         The server allows imports to a root, namespace or database ``OWNER``
         user only.
 
-        The transfer has no client timeout and counts as in flight for the
-        whole upload, so ``reconnect()`` waits for it (up to its drain
-        timeout, after which it is cut). There is no transient-``401``
-        re-mint: a rejected token is raised with ``code=401``.
+        **Two requests.** The server refuses a request it cannot accept on
+        its headers alone (no import rights, rejected token) without reading
+        the body, and drops the connection: with a large body still being
+        sent, that refusal used to surface as a closed connection. So the
+        dump is preceded by a permission check, a ``POST /import`` whose body
+        is only ``OPTION IMPORT;`` (always read in full, runs nothing), and
+        is sent only once that check is answered ``200``. A refusal of the
+        check raises its status and the server's message, and the dump is
+        not sent. The check cannot cover what changes between the two
+        requests (rights revoked, token expiring in between), nor a body the
+        server refuses after reading its start (one without
+        ``OPTION IMPORT;``): a large dump refused that way can still surface
+        as a closed connection, ``code`` ``None``.
+
+        The check uses the connection's timeout; the upload has no client
+        timeout. Both count as in flight, so ``reconnect()`` waits for them
+        (up to its drain timeout, after which they are cut), and
+        ``close()`` cuts them. There is no transient-``401`` re-mint: a
+        rejected token is raised with ``code=401``.
 
         Args:
             source: The dump to restore.
@@ -1110,14 +1004,18 @@ class HTTPConnection(BaseSurrealConnection):
             TypeError: At the call, if ``source`` is none of the types above.
             ConnectionError: If not connected (nothing is sent).
             OSError: If the path cannot be opened or read.
+            Exception: Whatever an async iterable ``source`` raises, as is.
             DataImportError: If the server rejects statements
                 (``Import failed: {k} statement(s) rejected; first: …``,
                 ``errors`` every message, ``code`` the HTTP status: 422 on
-                SurrealDB 3.3 and 4.x, 200 on 3.2); if it answers with another status
-                (``Import failed: HTTP {code} - …``, e.g. 400 for a body
-                without ``OPTION IMPORT;``, 403 for a user without import
-                rights); or if the connection fails during the transfer
-                (``code`` is ``None``, the ``httpx`` error is ``__cause__``).
+                SurrealDB 3.3 and 4.x, 200 on 3.2); if it answers the check or
+                the upload with another status (``Import failed: HTTP {code}
+                - …``, e.g. 403 for a user without import rights, 401 for a
+                rejected token, 400 for a body without ``OPTION IMPORT;``); or
+                if the connection fails during either request (``code`` is
+                ``None``, the ``httpx`` error is ``__cause__``), which is also
+                what a server that refuses a large dump after the check looks
+                like.
         """
         if not isinstance(source, (bytes, bytearray, memoryview, str, os.PathLike, AsyncIterable)) and not callable(
             getattr(source, "read", None)
@@ -1139,17 +1037,22 @@ class HTTPConnection(BaseSurrealConnection):
             else:
                 body = _read_chunks(source)
             try:
-                if type(client._transport) is httpx.AsyncHTTPTransport and not client._mounts:
-                    response = await _post_import_duplex(self.url, self._import_headers, body)
-                else:
+                try:
+                    check = await client.post("/import", content=_IMPORT_PREFLIGHT_BODY, headers=self._import_headers)
+                except httpx.TransportError as exc:
+                    raise DataImportError(
+                        f"Import failed: the connection failed during the permission check before the upload ({exc!r})",
+                        errors=[repr(exc)],
+                    ) from exc
+                self._check_import_response(check)
+                try:
                     response = await client.post("/import", content=body, headers=self._import_headers, timeout=None)
-            except httpx.TransportError as exc:
-                raise DataImportError(
-                    f"Import failed: the connection was closed during the upload ({exc!r}); the server stops "
-                    "reading a body it rejects up front: one that does not start with OPTION IMPORT;, a user "
-                    "without import rights, or a missing database",
-                    errors=[repr(exc)],
-                ) from exc
+                except httpx.TransportError as exc:
+                    raise DataImportError(
+                        f"Import failed: the connection was closed during the upload ({exc!r}); the server stops "
+                        "reading a body it rejects up front, such as one that does not start with OPTION IMPORT;",
+                        errors=[repr(exc)],
+                    ) from exc
             finally:
                 await body.aclose()
                 if owned is not None:

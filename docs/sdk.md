@@ -610,9 +610,15 @@ raises `ConnectionError` and leaves the bytes already written in the file.
   `.errors` and the HTTP status in `.code` (422 on SurrealDB 4.x, as on 3.3); `Import failed: HTTP {code} - ...` for another
   status; and, with `.code=None`, when the connection closes during the upload, which is how the server answers a
   large body it rejects up front.
+- **A restore is two requests.** The server refuses a user without import rights or a rejected token on the
+  headers alone and drops the connection without reading the body, so for a large dump the `403` / `401` used to
+  be lost. `import_database()` first sends a permission check, `POST /import` with only `OPTION IMPORT;` (it runs
+  nothing), and sends the dump only once that check is answered `200`; a refused check raises its status and the
+  server's message. What changes between the two requests (rights revoked, a token expiring in between) and a
+  large body refused after its start (no `OPTION IMPORT;`) can still surface as `.code=None`.
 - Both transfers have no client timeout and count as in flight, so `reconnect()` waits for them (up to its drain
-  timeout). There is no transient-`401` re-mint: a rejected token is raised with `code=401`. The server accepts an
-  import body up to 4 GiB.
+  timeout); the permission check uses the connection's timeout. There is no transient-`401` re-mint: a rejected
+  token is raised with `code=401`. The server accepts an import body up to 4 GiB.
 
 ---
 

@@ -25,7 +25,9 @@ I10: ``SurrealDBConnectionManager.dump_database(tables=[DIOPost])`` writes a
 
 I9: ``export_database()`` sends the requested sections only (``tables=``,
 ``records=False``, ``users=False``). I11: a database ``EDITOR`` can export and
-cannot import (E12b 403).
+cannot import (E12b 403), whatever the dump's size (#690: the permission check
+before the upload carries the refusal); a source that raises ends the call
+with its own error.
 
 I7: a dump restored into an empty database gives the same schema and rows,
 compared as the server writes them in JSON (ns datetimes, geometry, ``NULL``).
@@ -37,6 +39,7 @@ and target-only ones kept; an existing row fails its own ``INSERT`` only.
 
 from __future__ import annotations
 
+import asyncio
 import math
 import time
 from collections.abc import AsyncGenerator, Mapping
@@ -653,6 +656,42 @@ async def test_a_database_editor_cannot_import_e12b_403(dump_source: HTTPConnect
     assert "Not enough permissions" in caught.value.errors[0]
     rows = (await dump_source.query(f"SELECT * FROM {DUMP_A}:9;")).first_result.records
     assert rows == []
+
+
+async def test_a_database_editor_importing_a_large_dump_gets_the_403_every_time(dump_source: HTTPConnection) -> None:
+    # #690: the server refuses the request on its headers and drops the connection without reading the body,
+    # so with megabytes still to send the 403 used to be lost behind a closed connection (code None). The
+    # permission check before the upload carries the refusal whatever the dump's size, and the dump is not sent.
+    statement = f"CREATE {DUMP_A}:9 SET v = 'editor';\n".encode()
+    body = b"OPTION IMPORT;\n" + statement * (8 * 1024 * 1024 // len(statement))
+    editor = HTTPConnection(URL, NS, DB)
+    await editor.connect()
+    codes: list[int | None] = []
+    try:
+        await editor.signin(DUMP_USER, DUMP_PASS, namespace=NS, database=DB)
+        for _ in range(3):
+            with pytest.raises(DataImportError) as caught:
+                await asyncio.wait_for(editor.import_database(body), timeout=60)
+            assert "Not enough permissions" in caught.value.errors[0], caught.value
+            codes.append(caught.value.code)
+    finally:
+        await editor.close()
+
+    assert codes == [403, 403, 403]
+    rows = (await dump_source.query(f"SELECT * FROM {DUMP_A}:9;")).first_result.records
+    assert rows == []
+
+
+async def test_a_failing_source_raises_its_error_without_hanging(dump_source: HTTPConnection) -> None:
+    # The upload stays on the connection's httpx client: an error raised by the source ends the call at once
+    # (the server is still waiting for the rest of the body and would never answer).
+    async def chunks() -> AsyncGenerator[bytes, None]:
+        yield b"OPTION IMPORT;\n"
+        raise RuntimeError("dio source failed")
+
+    with pytest.raises(RuntimeError, match="dio source failed"):
+        await asyncio.wait_for(dump_source.import_database(chunks()), timeout=10)
+    assert dump_source._inflight_rpcs == 0
 
 
 # ---------------------------------------------------------------------------
