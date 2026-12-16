@@ -6,6 +6,317 @@ and adheres to [SemVer](https://semver.org/) versioning.
 
 ---
 
+## [0.40.0] - 2026-12-16
+
+**Minor release — SurrealDB 4.x on `main` (roadmap v0.40.0, #581 via #717).**
+`main` moves to SurrealDB 4.x: pin 4.0.1, floor 4.0. The ORM and the SDK are
+adjusted where 4.x reads or refuses things differently (row order without
+`ORDER BY`, one index kind per `DEFINE INDEX`, a mandatory bucket `BACKEND`,
+compatibility level 4, stable file storage); a new upgrade guide,
+[`docs/upgrading-to-surrealdb-4.md`](docs/upgrading-to-surrealdb-4.md),
+covers the rest. This is a migration release with little new API. Also two
+`NamedTuple` fixes contributed by `txltedxgod` (#661 via #689, #693 via #696)
+and CI changes for the `v3` branch and the ended `v2` line. Read *Behaviour
+changes* and *Upgrading* below.
+
+**SurrealDB 3.x users stay on 0.39.x.** From 0.39.10 the 0.39.x series is
+released from the permanent `v3` branch (SurrealDB 3.2.x – 3.3.x, bug and
+security fixes only). 0.40 is tested against SurrealDB 4.x only.
+
+### Added
+
+- **SurrealDB 4.x support on `main`.** Pin 4.0.1, floor 4.0. CI, the compose
+  file, the SurrealDB version monitor and the pre-release canary follow the
+  4.x line. The monitor proposes only stable 4.X.Y releases (never 3.x, which
+  the `v3` branch monitor owns, and never 5.x) and refuses a dispatched
+  pre-release, even with `force_update`; the canary tests only 4.x
+  pre-releases (#582).
+- **`SchemaChangeRefusedError`** (`surreal_orm.migrations`), a subclass of
+  `MigrationStatementError`, raised when SurrealDB 4.x, at compatibility
+  level 4, refuses to change a field of a populated SCHEMAFULL table.
+  Attributes: `table`, `field` (escaped names read back), `level`, `reason`
+  (`"narrowing"`, `"requires_value"` or `"other"`) and `server_message`; it
+  can be pickled and copied. The message explains that the server compares
+  the two definitions without reading the stored values, and points to
+  `MIGRATE EXISTING ROWS` or an empty table (#584).
+- **`SchemaState.compatibility`**: the database's compatibility level, read
+  from `INFO FOR DB` by `DatabaseIntrospector.introspect()`. It is `4` for a
+  database created by SurrealDB 4.x and `3` for one upgraded from 3.x until
+  `ALTER DATABASE COMPATIBILITY 4`; `None` when the state was not read from a
+  database or the value is not an integer. Informational only: state
+  equality and `diff()` ignore it, `clone()` keeps it (#584).
+- **`FileInfo.etag`** (SDK, re-exported by the ORM): the backend's entity
+  tag as SurrealDB 4.x reports it in `file::head()` / `file::list()`, quotes
+  included; `None` when absent or not a string. It is not compared:
+  `FileInfo` equality and hashing stay on `file`, `size` and `updated`
+  (#586).
+- **`CreateIndex` refuses an index that combines kinds** (UNIQUE, FULLTEXT,
+  HNSW): `forwards()` raises `ValueError` naming the index, the table and
+  the kinds, because SurrealDB 4.x accepts one index kind per `DEFINE INDEX`
+  (#585).
+
+### Fixed
+
+- **`DefineBucket` / `AlterBucket` with `backend=None`** (the server's global
+  bucket) render `BACKEND 'global://'`, as SurrealDB 4.x requires: the bare
+  `DEFINE BUCKET <name>;` is a parse error on 4.x (`DEFINE BUCKET needs a
+  BACKEND`). `parse_define_bucket()` reads `BACKEND 'global://'` back as
+  `None`, and `BucketState` treats `'global://'` as equal to `None`, so a
+  database reporting the global bucket compares equal to a model state
+  (#586).
+- **A `NamedTuple` is encoded as a CBOR array**, like a plain tuple, as a
+  query parameter, in record content, nested in a dict or a list, and inside
+  a `RecordId`. `_preprocess_for_cbor()` rebuilt every tuple with
+  `type(value)(converted)`, which hands all the items to a `NamedTuple` as
+  its first field: with required fields it raised `TypeError`, and when
+  every field has a default it produced a different value. Plain tuples are
+  unchanged (#661 via #689, contributed by `txltedxgod`).
+- **`raw_query(..., inline_dicts=True)` inlines a `NamedTuple` value as a
+  JSON array.** `_extract_datetime_values()` had the same
+  `type(value)(converted)` rebuild. A `NamedTuple` is now converted to a
+  plain `tuple` with its items converted, top level or nested; plain tuples,
+  lists and other `tuple` subclasses are unchanged (#693 via #696,
+  contributed by `txltedxgod`; shipped on the 0.39.x line in 0.39.10).
+- Example notebook 15's USER model declares `signup_fields=["name"]`, so its
+  `signup(name=...)` call runs again (since 0.35.0 the sign-up set is
+  declared, never inferred); its stale committed outputs are removed (#660).
+
+### Behaviour changes
+
+- **SurrealDB 4.x is started without `--allow-experimental=files`.** File
+  storage is stable on 4.x, and the 4.x server refuses the flag and does not
+  start. `SORM_REQUIRE_FILES=1` still makes the file storage tests fail on a
+  server without file storage. No docstring of the file storage API says
+  "experimental" any more; `FilesNotEnabledError` stays exported and is
+  documented as raised only by a SurrealDB 3.x server without the files
+  capability. `FileInfo` has a fourth dataclass field (`etag`, last, default
+  `None`) (#582, #586, #590).
+- **`QuerySet.first()` without `order_by()` adds `ORDER BY id`.** It used to
+  return the first row of the server's scan, which is index order on an
+  indexed filter, and SurrealDB 4.x does not fix the order without
+  `ORDER BY`. `order_by()` and the `similar_to()` distance order are kept;
+  the GROUP BY path (`values()` + aggregation) is unchanged.
+  `RelationQuerySet.first()` / `RelationManager.first()` are unchanged and
+  unordered; their docstrings say so. The query text of `first()` changes,
+  so `QueryCache` entries for `first()` are rebuilt once after the upgrade
+  (#583).
+- **`MigrationExecutor.migrate()` (unless `fake=True`) and `upgrade()` check
+  every operation they are about to run**, across all pending migrations,
+  before sending the first operation statement. A combined-kind
+  `CreateIndex` in a later migration raises `ValueError`, and nothing is
+  applied or recorded, including the earlier pending migrations.
+  `show_sql()` / `Migration.forwards_sql()` raise for such a migration
+  (#585).
+- **Compatibility level 4 refusal:** on a 4.x server, `migrate()`,
+  `upgrade()` and `define_table()` raise `SchemaChangeRefusedError` instead
+  of a plain `MigrationStatementError`, and `rollback()` instead of a
+  wrapping `RuntimeError` (next bullet). The message is new: context, field
+  and table, level, why, remedy, then `Server:` and `SQL:` lines, and
+  `Other errors:` when there are others. `except MigrationStatementError`
+  still catches it. Every other statement error keeps the old type and text,
+  including the 4.x `TYPE RELATION` refusal on a table holding records
+  (#584).
+- **`MigrationExecutor.rollback()` raises the rejected statement's own
+  error**, on every server (3.x and 4.x): `MigrationStatementError`, or
+  `SchemaChangeRefusedError` on a 4.x refusal, instead of a `RuntimeError`
+  that carried it in `__cause__` and repeated `Rollback failed for migration
+  X` in its message. Both classes subclass `RuntimeError`, so an existing
+  `except RuntimeError` still catches them. RPC and connection failures are
+  still wrapped in `RuntimeError`. This matches what `docs/migrations.md` has
+  stated since 0.32.6 (#584).
+- **The DDL for `backend=None` buckets now carries `BACKEND 'global://'`.**
+  A server started without `SURREAL_GLOBAL_BUCKET` refuses it with `No
+  global bucket has been configured`, raised as the existing
+  `MigrationStatementError` (#586).
+- **Server-side, documented** (the 4.x server reads some things
+  differently): `[$]` (`FieldPath.last()`), `[i]` and `where()` on a
+  non-array value give NONE; an `ALTER FIELD` whose new parent type derives
+  no element removes a hand-defined element sub-field (e.g. `tags.*` after
+  `array<string>` -> `array<any>`), and nothing is derived under a union;
+  `POST /import` answers 422 for failed statements (already reported by
+  `HTTPConnection._check_import_response()` since 0.37.0, #587); BM25 scores
+  use a new formula, so `search()` matches the same records but
+  `SearchScore` values differ; bearer keys issued before the server upgrade
+  are refused (issue new ones with `grant_bearer_key()`); a table holding
+  records cannot be made `TYPE RELATION` (#588, #589).
+
+### Upgrading
+
+- Follow [`docs/upgrading-to-surrealdb-4.md`](docs/upgrading-to-surrealdb-4.md):
+  run SurrealDB-ORM 0.38.5 or later (any 0.39.x) against the 3.x server
+  first, upgrade the server, start SurrealDB 4.x without
+  `--allow-experimental=files`, then move to 0.40. SurrealDB 3.x users stay
+  on 0.39.x (`v3` branch).
+- **Combined index kinds:** a migration applied on SurrealDB 3.x with such
+  an index still imports, is listed by `get_migration_status()`, and rolls
+  back (`REMOVE INDEX`); 3.x stored only one kind. To apply it on 4.x, split
+  it into one `CreateIndex` per kind.
+- **`first()`:** code that relied on `first()` returning the lowest indexed
+  value should say so with `order_by('<field>')`.
+- **Compatibility level 4:** code that parsed the text of
+  `MigrationStatementError` for this refusal should catch
+  `SchemaChangeRefusedError` and read its attributes. On a level-4 database
+  a narrowing or required field change on a populated SCHEMAFULL table needs
+  `MIGRATE EXISTING ROWS`, whatever the rows hold: `define_table()` cannot
+  add it, so apply such a change through a migration with a `RawSQL`
+  operation (until `MigrateExistingRows` arrives in 0.41.0), or apply it to
+  an empty table. Switching a populated SCHEMALESS table to SCHEMAFULL can
+  leave it without the required fields the server refuses (see the upgrade
+  guide). Databases upgraded from 3.x stay at level 3 until
+  `ALTER DATABASE COMPATIBILITY 4`.
+- **`rollback()` errors:** code that checked `type(e) is RuntimeError`, or
+  read `e.__cause__` to get the statement error, should catch
+  `MigrationStatementError` (or `SchemaChangeRefusedError`) directly.
+- **Buckets:** an existing migration file with `DefineBucket(name)` (no
+  backend) keeps working on 4.x, but only on a server that has a global
+  bucket configured (`SURREAL_GLOBAL_BUCKET`). Otherwise pass an explicit
+  `backend=` (for example `'memory'` or `'file:/dir'`).
+- **`FileInfo`:** code that unpacks it with `dataclasses.astuple()` /
+  `fields()` sees the new `etag` field.
+
+### Documentation
+
+- New [`docs/upgrading-to-surrealdb-4.md`](docs/upgrading-to-surrealdb-4.md),
+  linked from the README documentation table: which ORM line to use, the
+  upgrade order (server-side steps cited from SurrealDB's official guide),
+  the ORM behaviour changes, compatibility level 4 with
+  `SchemaChangeRefusedError` and `MIGRATE EXISTING ROWS`, populated
+  SCHEMALESS -> SCHEMAFULL and `TYPE RELATION` changes, and the known
+  limitations. Every SurrealQL snippet in it is run on the pinned server by
+  the integration suite (#589).
+- `docs/orm.md`: `first()` orders by `id`, relation `first()` is unordered,
+  `limit()` / `offset()` need `order_by()` for stable pages, and `[$]` /
+  `[i]` / `where()` on a non-array value is NONE. `docs/migrations.md`:
+  element sub-fields on 4.x, one index kind per `CreateIndex`, buckets, and
+  a new section "Compatibility level 4: `SchemaChangeRefusedError`".
+  `docs/sdk.md`: a new "File Storage" section (stable on 4.x,
+  `FileInfo.etag`, `FilesNotEnabledError` raised only by 3.x); import errors
+  read 422 on 4.x.
+- Example notebooks 00, 02, 13, 15 and 18 gain SurrealDB 4.x sections: the
+  server command without the flag, `first()` ordered by `id` (shown through
+  `QueryLogger`), compatibility level 4 with `SchemaChangeRefusedError` and
+  the `RawSQL` + `MIGRATE EXISTING ROWS ... FALLBACK` way through, one index
+  kind per `CreateIndex`, the global bucket (rendered only) and
+  `FileInfo.etag`. Notebook 18 no longer calls file storage experimental
+  (#590).
+- Release-note corrections: the `[0.39.9]` *Behaviour changes* bullet for
+  #402 names the change-feed reader beside `HTTPTransaction.commit()`
+  (#692); the `[0.39.10]` entry of the `v3` line is carried here, with the
+  `v3` release-chain checks and the contributor credit (#710).
+
+### Changed (CI)
+
+- **The `v3` branch** (SurrealDB 3.x) gets its own daily SurrealDB monitor on
+  `main` (`surrealdb-v3-security.yml`), which proposes a `v3` pin PR only for
+  a newer stable 3.3.x fix release, then a version bump PR on `v3`; a
+  Dependabot `uv` update merged on `main` is synced to `v3`. `main`'s branch
+  guard refuses `v3` heads, and `main`'s `tag-release.yml` triggers on `main`
+  only. The SurrealDB monitors drop their unused `release-notes` output and
+  validate the version output before acting on it (#579 via #694).
+- **The 0.39.x patch series belongs to `v3`:** while `main` was 0.39.x, its
+  automated version bumps opened no version-bump PR, `main`'s `publish.yml`
+  refuses `v0.39*` tags and its `tag-release.yml` refuses a `0.39` release
+  subject; the `v3` monitor and sync act whatever `main`'s version is (#698
+  via #702).
+- **The ended `v2` line:** Dependabot no longer opens updates on `v2`, the
+  sync job syncs `uv` updates to `v3` only (#703 via #704), and the
+  SurrealDB 2.X version monitor is removed; a test guards against any
+  workflow aiming at `v2` again (#707 via #708).
+
+### Security
+
+- **Dev-only:** `uv.lock` resolves `tornado` 6.6.1 (GHSA-5cjw-f85j-cv6r)
+  (#697). `tornado` comes from the notebook and dev tooling and is not a
+  runtime dependency of `surrealdb-orm`, so installed users are not
+  affected.
+
+### Tests
+
+- New `tests/test_v040_unit.py` and `tests/test_v040_integration.py` (the
+  latter runs every SurrealQL snippet of the upgrade guide on the pinned
+  server); 3.x-only expectations in the existing suites now expect the 4.x
+  answers (#588). Unit suite: 7,258 passed on each of Python 3.12 – 3.15;
+  integration: 1,112 passed, 1 skipped, 1 xpassed on SurrealDB 4.0.1
+  (#717), and the same on the 4.0.0 floor.
+
+### Known limitations
+
+- `limit()` and `offset()` without `order_by()` do not give stable pages on
+  4.x: order explicitly.
+- `RelationManager.first()` / `RelationQuerySet.first()` keep the server's
+  order, which 4.x does not fix (an ordered version is planned with #592).
+- A hand-defined element sub-field (`tags.*`) is removed by the server when
+  its parent is retyped to a type that derives no element; re-define it in a
+  `RawSQL` operation after the change (#713).
+- `INFO FOR TABLE` gains a `migrations` key (background verification
+  failures, undeclared fields, running migrations); the introspector does not
+  read it (#712).
+- A populated table switched to SCHEMAFULL (#711), or retyped to
+  `TYPE RELATION` (#714), is refused or left half-applied as the upgrade
+  guide describes. `MigrateExistingRows` and the `makemigrations` warning at
+  level 4 come in 0.41.0 (#591).
+- `DEFINE BUCKET ... ON DATABASE` is not reported by `INFO FOR DB`, and
+  namespace or root buckets are not introspected; bucket levels,
+  `iter_files(delimiter=)` and presigned URLs are planned for 0.46.0 (#715).
+- The `Subquery` `LET` prelude and other 3.x-era workarounds are still in
+  place; their removal is #716.
+
+---
+
+## [0.39.10] - 2026-11-30
+
+**Patch release — first release from the `v3` branch.** The 0.39.x series
+(SurrealDB 3.x) is now released from the permanent `v3` branch, which takes
+bug and security fixes only; `main` moves to SurrealDB 4.x and its next
+release is 0.40.0 (#579, #698). One fix, #693 via #705 (port of #696;
+`surreal_orm/utils.py` only), plus a dev-only lock update (#700 via #701) and
+the `v3` release workflows (#695). No public API is added and no DDL changes.
+The SurrealDB pin is unchanged (tested against 3.3.5, supported range
+3.2.x – 3.3.x).
+
+### Fixed
+
+- **`raw_query(..., inline_dicts=True)` inlines a `NamedTuple` value as a
+  JSON array.** `_extract_datetime_values()` rebuilt every tuple with
+  `type(value)(converted)`, which hands all the converted items to a
+  `NamedTuple` as its first field: with required fields it raised
+  `TypeError`, and when every field has a default it silently produced a
+  different value. A `NamedTuple` is now converted to a plain `tuple` with
+  its items converted, top level or nested; plain tuples, lists and other
+  `tuple` subclasses are unchanged (#693, port of #696, contributed by
+  `txltedxgod` in #696).
+
+### Security
+
+- **Dev-only:** `uv.lock` resolves `tornado` 6.6.1 (GHSA-5cjw-f85j-cv6r)
+  on the `v3` line, through `uv lock --upgrade-package tornado`; only the
+  `tornado` entry moved. `tornado` comes from the notebook and dev tooling
+  (`ipykernel`, `jupyter-client`) and is not a runtime dependency of
+  `surrealdb-orm`, so installed users are not affected (#700).
+
+### Changed (CI)
+
+- The `v3` branch tags (`tag-release.yml`, pushes to `v3`), publishes
+  (`publish.yml`, `v0.39.*` tags on `v3` commits only; any other tag is
+  refused) and runs CI (`ci.yml`, pushes to `v3`) through its own workflows.
+  Its GitHub releases never claim "Latest". `tag-release.yml` accepts only a
+  `0.39.Z` subject and fails when the tag already exists; the monitor copies
+  validate the version output before acting on it. `v3`'s copies of the
+  SurrealDB monitors drop the unused `release-notes` output (#579 via #695).
+
+### Documentation
+
+- The README branch table and the `SECURITY.md` supported-versions table
+  list `v3` as the branch of the 0.39.x line.
+
+### Known limitations
+
+- Binding a `NamedTuple` as a query parameter or in record content (the CBOR
+  encoder) still raises `TypeError` on 0.39.x: the fix for that path (#661
+  via #689) is on `main` only so far.
+
+---
+
 ## [0.39.9] - 2026-11-08
 
 **Patch release — review follow-ups across the ORM and the SDK.** Six fixes:
@@ -117,10 +428,11 @@ unchanged (tested against 3.3.5, supported range 3.2.x – 3.3.x).
   `/signin` requests. A request whose identity changes during the backoff
   raises at once, without running a signin whose token would be thrown away.
   Nothing changes for a single request (#409).
-- `HTTPTransaction.commit()`: none on the supported servers, which list the
-  failing statement before the statements it cancels. Only a response that
-  listed a cancelled statement first is affected: it is now reported by its
-  real cause instead of the cancellation message (#402).
+- `HTTPTransaction.commit()` and the change-feed reader: none on the
+  supported servers, which list the failing statement before the statements
+  it cancels. Only a response that listed a cancelled statement first is
+  affected: it is now reported by its real cause instead of the cancellation
+  message (#402).
 - Graph inputs that were already invalid now fail loudly (`ValueError` for a
   `⟨…⟩` key in an `edge_filter` on `in` / `out`, `TypeError` for a non-model
   `get_shortest_path()` target). Valid inputs render the same SurrealQL and

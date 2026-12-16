@@ -5,20 +5,22 @@
 [![codecov](https://codecov.io/gh/EulogySnowfall/SurrealDB-ORM/graph/badge.svg?token=XUONTG2M6Z)](https://codecov.io/gh/EulogySnowfall/SurrealDB-ORM)
 ![GitHub License](https://img.shields.io/github/license/EulogySnowfall/SurrealDB-ORM)
 
-> ## ⚠️ BREAKING CHANGE in 0.32.0 — SurrealDB **3.2+ is now required**
+> ## ⚠️ 0.40.0 — `main` now targets SurrealDB **4.x** (floor 4.0)
 >
-> **SurrealDB 3.1.x and earlier are no longer supported.** Upgrade your database to **3.2.4+** before
-> upgrading the ORM, or pin the ORM to the version matching your server:
+> **SurrealDB 3.x users: stay on 0.39.x**, released from the permanent `v3` branch (bug and security fixes only).
+> Before moving a database to SurrealDB 4.x, read [Upgrading to SurrealDB 4](docs/upgrading-to-surrealdb-4.md).
+> Install the version matching your server:
 >
 > | Your SurrealDB | Install |
 > | -------------- | ------- |
-> | **3.2+** (3.2.x – 3.3.x) | `pip install surrealdb-orm` (0.32.x and later; 3.3 tested from 0.34.0) |
+> | **4.x** (floor 4.0) | `pip install surrealdb-orm` (0.40.x and later) |
+> | 3.2.x – 3.3.x | `pip install "surrealdb-orm<0.40"` (0.39.x, `v3` branch) |
 > | 3.0 – 3.1 | `pip install "surrealdb-orm<0.32"` |
 > | 2.x | [SurrealDB-ORM-lite](https://github.com/EulogySnowfall/SurrealDB-ORM-lite) — the `v2` branch (`0.21.x`) is no longer maintained from 0.39.0; its last release is 0.21.62 |
 >
-> `Subquery` also emits different SQL in 0.32.0 (a `LET` prelude). The Python API and the results are
-> unchanged — only code asserting on the *generated SQL string* is affected. See
-> [What's New in 0.32.0](#whats-new-in-0320) and [CHANGELOG.md](CHANGELOG.md).
+> 0.40.0 also changes a few behaviours: `first()` without `order_by()` orders by `id`, a `CreateIndex` combining
+> index kinds is refused, and a compatibility-level-4 refusal raises `SchemaChangeRefusedError`. See
+> [What's New in 0.40.0](#whats-new-in-0400) and [CHANGELOG.md](CHANGELOG.md).
 >
 > This is a Beta — core APIs are stabilizing. Feedback welcome!
 
@@ -30,16 +32,63 @@
 
 | Branch | SurrealDB  | ORM Version | Status                                                     |
 | ------ | ---------- | ----------- | ---------------------------------------------------------- |
-| `main` | **3.3.5**  | 0.39.x      | Active development                                         |
-| `v2`   | **2.7.0**  | 0.21.x      | Unmaintained from 0.39.0 — use [SurrealDB-ORM-lite][lite]  |
+| `main` | **4.0.1**  | 0.40.x      | Active development (SurrealDB 4.x)                         |
+| `v3`   | **3.3.5**  | 0.39.x      | SurrealDB 3.x — bug and security fixes only                |
+| `v2`   | **2.7.0**  | 0.21.x      | Ended at 0.21.62 — use [SurrealDB-ORM-lite][lite]          |
 
 [lite]: https://github.com/EulogySnowfall/SurrealDB-ORM-lite
 
-**Coming next:** `main` moves to **SurrealDB 4.x with 0.40.0**. SurrealDB 3.x support continues on a new permanent
-`v3` branch, cut from `main` right after 0.39.0, which receives 3.x updates (bug and security fixes only, the policy
-`v2` had). The `v2` line (SurrealDB 2.x) is no longer maintained from 0.39.0; 0.21.62 is its last release.
+**SurrealDB 3.x:** the 0.39.x series is released from the permanent `v3` branch (from 0.39.10), which receives bug and
+security fixes only, until SurrealDB-ORM-lite covers 3.x. The `v2` line (SurrealDB 2.x) is no longer maintained from
+0.39.0; 0.21.62 is its last release.
 
 ---
+
+## What's New in 0.40.0
+
+**Minor release — SurrealDB 4.x on `main`** (roadmap v0.40.0,
+[#581](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/581)). Pin 4.0.1, floor 4.0. A migration release with
+little new API; SurrealDB 3.x users stay on 0.39.x. Read
+[Upgrading to SurrealDB 4](docs/upgrading-to-surrealdb-4.md) before upgrading the server:
+
+- **SurrealDB 4.x support**: CI, the compose file, the version monitor and the pre-release canary follow the 4.x line.
+  Start SurrealDB 4.x **without** `--allow-experimental=files`: file storage is stable on 4.x, and the 4.x server
+  refuses the flag ([#582](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/582),
+  [#590](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/590)).
+- **`first()` orders by `id`** when no `order_by()` is given, because SurrealDB 4.x does not fix the row order without
+  `ORDER BY` ([#583](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/583)). Relation managers' `first()` is
+  unchanged and unordered; `limit()` / `offset()` need `order_by()` for stable pages.
+- **Compatibility level 4**: a field change SurrealDB 4.x refuses on a populated SCHEMAFULL table raises the new
+  `SchemaChangeRefusedError` (`table`, `field`, `level`, `reason`), a `MigrationStatementError` subclass that points to
+  `MIGRATE EXISTING ROWS`. `SchemaState.compatibility` reports the database's level. `rollback()` now raises the
+  statement's own error instead of a wrapping `RuntimeError`, on every server
+  ([#584](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/584)).
+- **Migrations**: `CreateIndex` refuses an index combining UNIQUE, FULLTEXT and HNSW kinds, and `migrate()` /
+  `upgrade()` check every pending operation before sending anything
+  ([#585](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/585)). `DefineBucket` / `AlterBucket` with
+  `backend=None` render `BACKEND 'global://'`, as 4.x requires; `FileInfo.etag` reports the backend's entity tag
+  ([#586](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/586)).
+- **`NamedTuple` values** are encoded as CBOR arrays and inlined as JSON arrays by `raw_query(inline_dicts=True)`,
+  instead of raising `TypeError` ([#661](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/661),
+  [#693](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/693); contributed by `txltedxgod`).
+- Server-side differences (BM25 scores, `[$]` on a non-array value, bearer keys to re-issue, element sub-fields,
+  `TYPE RELATION` on a populated table) are listed in the upgrade guide and the CHANGELOG.
+
+See [CHANGELOG.md](CHANGELOG.md) for the full notes, the upgrade steps and the known limitations.
+
+## What's New in 0.39.10
+
+**Patch release — the first from the `v3` branch** (SurrealDB 3.x, bug and security fixes only). One fix, no new public
+API, SurrealDB pin unchanged (3.3.5):
+
+- **`raw_query(..., inline_dicts=True)` inlines a `NamedTuple` as a JSON array**
+  ([#693](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/693), contributed by `txltedxgod` in #696). It used
+  to raise `TypeError` for a `NamedTuple` with required fields and to produce a different value when every field has a
+  default. Plain tuples and lists are unchanged. Binding a `NamedTuple` through the CBOR encoder (query parameters,
+  record content) still raises `TypeError` on 0.39.x ([#661](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/661),
+  fixed in 0.40.0).
+- **Dev-only:** the lock file resolves `tornado` 6.6.1 (GHSA-5cjw-f85j-cv6r); not a runtime dependency.
+- **Release chain:** `v3`'s `tag-release.yml` accepts only a `0.39.Z` subject and fails when the tag already exists.
 
 ## What's New in 0.39.9
 
@@ -2276,7 +2325,7 @@ pip install surrealdb-orm
 pip install surrealdb-orm[cli]
 ```
 
-**Requirements:** Python 3.12+ (tested on 3.12 – 3.15) | SurrealDB 3.2.x – 3.3.x, tested against 3.3.5 (see [SurrealDB Compatibility](#surrealdb-compatibility) for older servers; SurrealDB 2.x: the `v2` line is unmaintained, use [SurrealDB-ORM-lite](https://github.com/EulogySnowfall/SurrealDB-ORM-lite))
+**Requirements:** Python 3.12+ (tested on 3.12 – 3.15) | SurrealDB 4.x (floor 4.0), tested against 4.0.1 (see [SurrealDB Compatibility](#surrealdb-compatibility) for older servers; SurrealDB 3.x: 0.39.x from the `v3` branch; SurrealDB 2.x: the `v2` line is unmaintained, use [SurrealDB-ORM-lite](https://github.com/EulogySnowfall/SurrealDB-ORM-lite))
 
 **Included:** `pydantic`, `httpx`, `aiohttp`, `cbor2` (CBOR is the default protocol for WebSocket)
 
@@ -2284,17 +2333,18 @@ pip install surrealdb-orm[cli]
 
 | ORM Version           | SurrealDB     | Branch | Status              |
 | --------------------- | ------------- | ------ | ------------------- |
-| **0.39.x**            | 3.2.x – 3.3.x | `main` | Active development  |
+| **0.40.x**            | 4.x (>= 4.0)  | `main` | Active development  |
+| **0.39.x**            | 3.2.x – 3.3.x | `v3`   | Bug and security fixes only |
 | **0.35.x – 0.38.x**   | 3.2.x – 3.3.x | —      | Superseded          |
 | **0.34.x**            | 3.2.x – 3.3.x | —      | Superseded          |
 | **0.32.x – 0.33.x**   | >= 3.2        | —      | Superseded          |
 | **0.30.x – 0.31.x**   | 3.0 – 3.1     | —      | Superseded          |
 | **0.21.x**            | 2.6.x – 2.7.x | `v2`   | Unmaintained        |
 
-- **SurrealDB 3.2.x – 3.3.x** — Use `surrealdb-orm >= 0.34.0` (this branch). Tested against SurrealDB **3.3.5**, and against 3.2.6 on the 3.2 floor line.
+- **SurrealDB 4.x** — Use `surrealdb-orm >= 0.40.0` (this branch). Tested against SurrealDB **4.0.1**, and against 4.0.0 on the floor. Moving from 3.x: read [Upgrading to SurrealDB 4](docs/upgrading-to-surrealdb-4.md).
+- **SurrealDB 3.2.x – 3.3.x** — Pin `surrealdb-orm<0.40` (0.39.x, released from the [`v3` branch](https://github.com/EulogySnowfall/SurrealDB-ORM/tree/v3), bug and security fixes only). Tested against SurrealDB **3.3.5**, and against 3.2.6 on the 3.2 floor line.
 - **SurrealDB 3.0 – 3.1** — Pin `surrealdb-orm<0.32`. 0.32.0 requires 3.2+ and is not tested against 3.1.x.
 - **SurrealDB 2.6.x – 2.7.x** — Use [SurrealDB-ORM-lite](https://github.com/EulogySnowfall/SurrealDB-ORM-lite). The [`v2` branch](https://github.com/EulogySnowfall/SurrealDB-ORM/tree/v2) (`surrealdb-orm 0.21.x`, tested against **2.7.0**) is no longer maintained from 0.39.0: 0.21.62 is its last release, and it receives no further fixes.
-- **SurrealDB 4.x (coming)** — `main` moves to SurrealDB 4.x with 0.40.0. SurrealDB 3.x support then continues on the permanent `v3` branch (cut from `main` right after 0.39.0; bug and security fixes only).
 
 ---
 
