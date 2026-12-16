@@ -277,6 +277,10 @@ class RelationQuerySet:
         """
         Execute the traversal and return the first result.
 
+        Returns the first record in the order the server returns them, which
+        SurrealDB 4.x does not fix; sort ``await ….all()`` yourself when the
+        order matters. Unlike ``QuerySet.first()``, no ``ORDER BY`` is added.
+
         Returns:
             First related model instance or None
         """
@@ -590,6 +594,10 @@ class RelationManager:
     async def first(self) -> Any | None:
         """
         Get the first related object.
+
+        Returns the first record in the order the server returns them, which
+        SurrealDB 4.x does not fix; sort ``await ….all()`` yourself when the
+        order matters. Unlike ``QuerySet.first()``, no ``ORDER BY`` is added.
 
         Returns:
             First related model instance or None

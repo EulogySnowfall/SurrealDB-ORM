@@ -112,7 +112,7 @@ __all__ = [
     "Table",
     "Duration",
     "cbor_is_available",
-    # File storage (experimental, --allow-experimental=files)
+    # File storage
     "FileRef",
     "FileInfo",
     # Response Types

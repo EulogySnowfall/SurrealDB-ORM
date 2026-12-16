@@ -116,14 +116,15 @@ class TableNotFoundError(QueryError):
 class FilesNotEnabledError(QueryError):
     """Raised when the server was started without file storage.
 
-    Experimental: follows SurrealDB's experimental ``files`` capability.
-    SurrealDB 3.2 and 3.3 keep file storage behind ``--allow-experimental=files``
-    (or ``SURREAL_CAPS_ALLOW_EXPERIMENTAL=files``), which the official image
-    does not enable. Without it a ``file::*`` call is a statement error and a
-    ``DEFINE BUCKET`` is a parse error, returned as an RPC error; both reach
-    the caller as this exception, whose message names the flag and ends with
-    the server's own text. It is a ``QueryError``, so existing handlers keep
-    catching it.
+    Raised only by a SurrealDB 3.x server started without the experimental
+    ``files`` capability; SurrealDB 4.x file storage is stable and never
+    reports it. SurrealDB 3.2 and 3.3 keep file storage behind
+    ``--allow-experimental=files`` (or ``SURREAL_CAPS_ALLOW_EXPERIMENTAL=files``),
+    which the official image does not enable. Without it a ``file::*`` call is
+    a statement error and a ``DEFINE BUCKET`` is a parse error, returned as an
+    RPC error; both reach the caller as this exception, whose message names the
+    flag and ends with the server's own text. It is a ``QueryError``, so
+    existing handlers keep catching it.
     """
 
     # What the server says when the capability is off (case-sensitive,
@@ -154,8 +155,6 @@ class FilesNotEnabledError(QueryError):
 class PayloadTooLargeError(QueryError):
     """Raised when a request is over the size limit of its transport.
 
-    Experimental: follows SurrealDB's experimental ``files`` capability.
-    File uploads need a server started with ``--allow-experimental=files``.
     Raised by ``file_put()`` before anything is sent, when its estimate of
     the request exceeds the connection's ``max_request_size``, and by the HTTP
     transport when the server answers ``413`` (its body limit,

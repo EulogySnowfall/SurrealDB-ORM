@@ -7,16 +7,15 @@ tag 55 ``[bucket, key]``. :class:`FileRef` is that pointer on the Python
 side and :class:`FileInfo` the metadata ``file::head()`` / ``file::list()``
 return for a file.
 
-Experimental: follows SurrealDB's experimental ``files`` capability.
-The server must be started with ``--allow-experimental=files`` (or
-``SURREAL_CAPS_ALLOW_EXPERIMENTAL=files``); the official image does not
-enable it.
+File storage is stable on SurrealDB 4.x and needs no server flag; a
+``DEFINE BUCKET`` needs a ``BACKEND`` there (``global://`` names the server's
+global bucket).
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import FrozenInstanceError, dataclass
+from dataclasses import FrozenInstanceError, dataclass, field
 from datetime import datetime
 from typing import Any
 
@@ -68,10 +67,8 @@ def _normalise_key(key: object) -> str:
 class FileRef:
     """A SurrealDB file pointer (``f"bucket:/key"``), sent as CBOR tag 55.
 
-    Experimental: follows SurrealDB's experimental ``files`` capability.
-    Using a pointer in a file function needs a server started with
-    ``--allow-experimental=files``; binding one needs the CBOR protocol
-    (the JSON encoder refuses a ``FileRef``).
+    Binding a pointer needs the CBOR protocol (the JSON encoder refuses a
+    ``FileRef``).
 
     ``bucket`` is a non-empty name without ``:``, ``/``, whitespace or control
     characters; it is always bound, so it need not be an identifier
@@ -223,18 +220,20 @@ def _file_ref_from_wire(bucket: str, key: str) -> FileRef:
 class FileInfo:
     """Metadata of a stored file, as ``file::head()`` and ``file::list()`` return it.
 
-    Experimental: follows SurrealDB's experimental ``files`` capability.
-    The server must be started with ``--allow-experimental=files``.
-
     Attributes:
         file: The file's pointer.
         size: Its size in bytes.
         updated: When it was last written.
+        etag: The backend's entity tag, as SurrealDB 4.x reports it (quotes
+            included); ``None`` when absent. Not compared: two ``FileInfo``
+            with the same file, size and update time are equal whatever their
+            etag.
     """
 
     file: FileRef
     size: int
     updated: datetime
+    etag: str | None = field(default=None, compare=False)
 
     @property
     def bucket(self) -> str:
@@ -251,8 +250,9 @@ class FileInfo:
         """Build from one ``file::head()`` / ``file::list()`` entry (``{file, size, updated}``).
 
         ``file`` may be a ``FileRef`` (CBOR), a ``(bucket, key)`` pair of
-        strings, or the pointer text (read with :meth:`FileRef.parse`). Other
-        keys are ignored.
+        strings, or the pointer text (read with :meth:`FileRef.parse`).
+        ``etag`` (SurrealDB 4.x) is kept when it is a ``str``, else ``None``.
+        Other keys are ignored.
 
         Raises:
             ValueError: *value* is not a mapping, a key is missing, ``file``
@@ -278,4 +278,5 @@ class FileInfo:
             raise ValueError(f"Invalid file metadata {value!r}: size must be an int")
         if not isinstance(updated, datetime):
             raise ValueError(f"Invalid file metadata {value!r}: updated must be a datetime")
-        return cls(file=file, size=size, updated=updated)
+        etag = value.get("etag")
+        return cls(file=file, size=size, updated=updated, etag=etag if isinstance(etag, str) else None)

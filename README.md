@@ -2677,6 +2677,7 @@ surreal-orm migrate
 | [SDK Guide](docs/sdk.md)               | Full SDK documentation   |
 | [Migration System](docs/migrations.md) | Django-style migrations  |
 | [Authentication](docs/auth.md)         | JWT authentication guide |
+| [Upgrading to SurrealDB 4](docs/upgrading-to-surrealdb-4.md) | Moving from SurrealDB 3.x to 4.x |
 | [Roadmap](docs/roadmap.md)             | Future features planning |
 | [CHANGELOG](CHANGELOG.md)              | Version history          |
 

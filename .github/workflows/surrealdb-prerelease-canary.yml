@@ -1,7 +1,8 @@
 # SurrealDB Pre-release Canary
 #
-# Early warning only. Runs the suite against the newest SurrealDB 3.x
-# *pre-release* and opens an issue when it breaks — so a regression in a beta
+# Early warning only. Runs the suite against the newest SurrealDB 4.x
+# *pre-release* (main follows the 4.x line from 0.40.0, #582) and opens an
+# issue when it breaks — so a regression in a beta
 # is known before that line ships stable and the monitor proposes the pin.
 #
 # What this workflow deliberately does NOT do (#163):
@@ -23,7 +24,7 @@ on:
   workflow_dispatch:
     inputs:
       surrealdb_version:
-        description: 'Pre-release to test (e.g. 3.3.0-beta.3, leave empty for the newest v3.x pre-release)'
+        description: 'Pre-release to test (e.g. 4.1.0-beta.1, leave empty for the newest v4.x pre-release)'
         required: false
         type: string
 
@@ -40,7 +41,7 @@ env:
 
 jobs:
   # =============================================================================
-  # Step 1: Find the newest v3.x pre-release worth testing
+  # Step 1: Find the newest v4.x pre-release worth testing
   # =============================================================================
   check-prerelease:
     name: Check for a pre-release
@@ -68,7 +69,7 @@ jobs:
             # The newest pre-release by version, across every page — not the
             # first one listed, which is the most recently *created* (#234).
             PRERELEASE_TAGS=$(gh api --paginate "repos/surrealdb/surrealdb/releases?per_page=100" \
-              --jq '.[] | select(.tag_name | startswith("v3.")) | select(.prerelease == true) | select(.draft == false) | .tag_name')
+              --jq '.[] | select(.tag_name | startswith("v4.")) | select(.prerelease == true) | select(.draft == false) | .tag_name')
             VERSION=$(printf '%s\n' "$PRERELEASE_TAGS" | sed -n 's/^v//p' | sort -V | tail -1)
           fi
 
@@ -78,7 +79,11 @@ jobs:
           FOUND="false"
 
           if [[ -z "$VERSION" || "$VERSION" == "null" ]]; then
-            echo "No open v3.x pre-release — nothing to canary."
+            echo "No open v4.x pre-release — nothing to canary."
+          elif [[ "$VERSION" != 4.* ]]; then
+            # main follows the 4.x line (#582): a dispatched pre-release of
+            # another major is not this canary's to test.
+            echo "Candidate ($VERSION) is not a 4.X pre-release — this canary follows the 4.X line."
           elif [[ "$VERSION" != *-* ]]; then
             # Guard against the inverse mistake: this workflow exists to test
             # pre-releases, and must never quietly exercise a stable one that
@@ -86,7 +91,7 @@ jobs:
             echo "Candidate ($VERSION) is not a pre-release — the monitor owns stable releases."
           else
             # Only interesting once its base version is ahead of the stable pin;
-            # a 3.2.x pre-release after pinning 3.2.4 tells us nothing new.
+            # a 4.0.x pre-release after pinning 4.0.1 tells us nothing new.
             BASE="${VERSION%%-*}"
             NEWEST=$(printf '%s\n%s\n' "$PIN" "$BASE" | sort -V | tail -1)
             if [[ "$BASE" == "$PIN" || "$NEWEST" != "$BASE" ]]; then
@@ -126,10 +131,9 @@ jobs:
       - name: Install dependencies
         run: uv sync --frozen
 
-      # --allow-experimental=files: the file storage tests need it (experimental
-      # on 3.2 and 3.3) and SORM_REQUIRE_FILES makes them fail without it. Once
-      # SurrealDB ships file storage as stable the flag value may be refused and
-      # the server will not start: this job then fails loudly, by design.
+      # No --allow-experimental=files: file storage is stable on SurrealDB 4.x,
+      # which refuses the flag and does not start with it. SORM_REQUIRE_FILES
+      # still makes the file storage tests fail instead of skip without it.
       - name: Start SurrealDB ${{ needs.check-prerelease.outputs.docker-tag }}
         env:
           DOCKER_TAG: ${{ needs.check-prerelease.outputs.docker-tag }}
@@ -138,7 +142,7 @@ jobs:
             --name surrealdb-canary \
             -p 8000:8000 \
             "surrealdb/surrealdb:${DOCKER_TAG}" \
-            start --log error --user root --pass root --allow-experimental=files memory
+            start --log error --user root --pass root memory
 
           ./devops/wait-for-healthy.sh localhost 8000 60
 
