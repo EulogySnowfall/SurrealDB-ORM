@@ -101,6 +101,15 @@ def _readme_tested_range(text: str) -> tuple[str, str]:
     return match.group(1), match.group(2)
 
 
+def _check_readme_range(text: str) -> None:
+    """Fail unless the ``**Requirements:**`` line of *text* states the CI unit matrix range."""
+    stated = _readme_tested_range(text)
+    assert stated == _ci_tested_range(), (
+        f"README.md says 'tested on {stated[0]} \u2013 {stated[1]}' but the ci.yml test-unit matrix "
+        f"runs {TESTED_PYTHONS}; update the **Requirements:** line"
+    )
+
+
 def _pyproject(path: Path) -> dict[str, Any]:
     return tomllib.loads(path.read_text(encoding="utf-8"))
 
@@ -269,11 +278,7 @@ class TestReadme:
     """The README Requirements line states the range CI tests."""
 
     def test_requirements_range_matches_ci_matrix(self) -> None:
-        stated = _readme_tested_range(README.read_text(encoding="utf-8"))
-        assert stated == _ci_tested_range(), (
-            f"README.md says 'tested on {stated[0]} \u2013 {stated[1]}' but the ci.yml test-unit matrix "
-            f"runs {TESTED_PYTHONS}; update the **Requirements:** line"
-        )
+        _check_readme_range(README.read_text(encoding="utf-8"))
 
     @pytest.mark.parametrize("dash", ["\u2013", "-"], ids=["en-dash", "hyphen"])
     def test_parser_accepts_en_dash_and_hyphen(self, dash: str) -> None:
@@ -284,6 +289,12 @@ class TestReadme:
         oldest, newest = _ci_tested_range()
         lagging = f"**Requirements:** Python {oldest}+ (tested on {oldest} \u2013 3.{_minor(newest) - 1})\n"
         assert _readme_tested_range(lagging) != _ci_tested_range()
+        stated = f"tested on {oldest} \u2013 3.{_minor(newest) - 1}"
+        with pytest.raises(AssertionError, match=r"update the \*\*Requirements") as excinfo:
+            _check_readme_range(lagging)
+        message = str(excinfo.value)
+        assert stated in message
+        assert str(TESTED_PYTHONS) in message
 
     @pytest.mark.parametrize(
         "text",
