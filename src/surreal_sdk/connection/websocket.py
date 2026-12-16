@@ -7,6 +7,7 @@ Provides stateful WebSocket-based connection for real-time features.
 import asyncio
 import contextlib
 import json
+import logging
 import random
 import re
 from collections import deque
@@ -27,6 +28,8 @@ from ..exceptions import ConnectionError, LiveQueryError, QueryError, TimeoutErr
 from ..protocol import cbor as cbor_module
 from ..protocol.rpc import RPCRequest, RPCResponse, _live_select_sql
 from ..utils import _rpc_record_id, require_int
+
+logger = logging.getLogger(__name__)
 
 _SAFE_TABLE_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*\Z")
 
@@ -228,9 +231,24 @@ class WebSocketConnection(BaseSurrealConnection):
             raise ConnectionError(f"WebSocket connection failed: {e}")
 
     async def close(self) -> None:
-        """Close WebSocket connection."""
+        """Close WebSocket connection and drop its live subscriptions.
+
+        Every live query registered on the connection is forgotten: its
+        callback, the parameters a reconnect would re-create it from, the ids it
+        was first created with and the notifications held for an id not
+        registered yet. A later ``connect()`` starts with no live query, and a
+        reconnect after it re-creates nothing registered before ``close()``;
+        a ``LiveSelectStream`` or ``LiveQuery`` bound to the closed connection
+        receives nothing more (its ``stop()`` / ``unsubscribe()`` stays
+        harmless). A failed ``connect()`` and a reconnect that gives up keep
+        them: only an explicit ``close()`` drops them.
+        """
         self._closing = True
         await self._cleanup()
+        self._live_subscriptions.clear()
+        self._live_callbacks.clear()
+        self._live_id_aliases.clear()
+        self._held_notifications.clear()
 
     async def _cleanup(self) -> None:
         """Clean up connection resources."""
@@ -581,7 +599,9 @@ class WebSocketConnection(BaseSurrealConnection):
 
         Stops as soon as the session is lost again (the new socket ended), so
         the next reconnect attempt starts at once instead of after one timeout
-        per remaining subscription.
+        per remaining subscription. Each failed re-creation is logged as a
+        ``WARNING`` naming the table and the error; it is not retried before
+        the next reconnect.
         """
         self._live_callbacks.clear()
 
@@ -592,9 +612,14 @@ class WebSocketConnection(BaseSurrealConnection):
                 continue  # Stopped since the reconnect began
             try:
                 new_id = await self._resubscribe_one(params, old_id)
-            except Exception:
+            except Exception as exc:
                 # Still registered under old_id (unless it was stopped meanwhile):
-                # the next reconnect retries it.
+                # the next reconnect retries it. Until then it receives nothing.
+                logger.warning(
+                    "Live query on table %s was not re-created after the reconnect (retried on the next reconnect): %s",
+                    params.table,
+                    exc,
+                )
                 continue
 
             # Call reconnect callback if provided
@@ -825,8 +850,11 @@ class WebSocketConnection(BaseSurrealConnection):
 
         The subscription is unregistered before the request is sent, so a live
         query killed here is never re-created by a later reconnect, even if the
-        ``kill`` request itself fails (the socket dropped, or the id ended with
-        a previous socket).
+        ``kill`` request itself fails (the socket dropped, a timeout, or the id
+        ended with a previous socket). Its callback is removed whether the
+        request succeeds or not: the error still reaches the caller, but
+        :attr:`live_queries` no longer lists the id and no notification reaches
+        the callback.
 
         Args:
             live_id: Live query UUID to stop: the current one, or the one it
@@ -834,8 +862,10 @@ class WebSocketConnection(BaseSurrealConnection):
         """
         live_id = self._current_live_id(live_id)
         self._unregister_live_subscription(live_id)
-        await self.rpc("kill", [live_id])
-        self._live_callbacks.pop(live_id, None)
+        try:
+            await self.rpc("kill", [live_id])
+        finally:
+            self._live_callbacks.pop(live_id, None)
 
     async def let(self, name: str, value: Any) -> None:
         """
