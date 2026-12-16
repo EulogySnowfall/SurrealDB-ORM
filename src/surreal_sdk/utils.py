@@ -298,6 +298,30 @@ def _split_record_reference(thing: str) -> tuple[str, str, str]:
     return thing.partition(":")
 
 
+def _record_reference_table(thing: str) -> str | None:
+    r"""Return the table of a ``table:id`` string, read back as SurrealQL reads it.
+
+    Only the table part is read, so any ID the server writes after it is
+    accepted: an array (``users:['acme', 'a@x']``) or an object
+    (``staff:{ a: 1 }``), which :func:`_parse_record_reference` refuses, as
+    well as a scalar. A backtick- or angle-bracket-delimited table ends at its
+    closing delimiter, so it may contain ``:`` (``\`a:b\`:x`` is table ``a:b``).
+
+    Returns:
+        The table, or ``None`` when ``thing`` has no ``:`` after its table,
+        the table or the ID is empty, or a table delimiter is malformed.
+    """
+    table, sep, id_part = _split_record_reference(thing)
+    if not sep or not id_part:
+        return None
+    try:
+        raw = _delimited_record_id(table, thing, "record_id", "table")
+    except ValueError:
+        return None
+    table = table if raw is None else raw
+    return table or None
+
+
 def _parse_record_reference(thing: object, context: str, *, any_table: bool = False) -> _RecordReference:
     """Read a ``table`` or ``table:id`` reference the way SurrealQL reads it inline.
 
@@ -305,15 +329,17 @@ def _parse_record_reference(thing: object, context: str, *, any_table: bool = Fa
     renders its statements from it and both connections build the ``RecordId``
     of their RPC calls from it, so one string names one record on every path.
 
-    The table, before the first ``:``, must be an identifier, because
-    ``HTTPTransaction`` writes it into its statement. With ``any_table=True``
-    (the RPC methods, where the table is data in a ``RecordId``) any non-empty
-    table is accepted: a backtick- or angle-bracket-delimited one is read back
-    once (``\u27e8user-profiles\u27e9`` is ``user-profiles``, as SurrealQL reads
-    it), any other is kept as written (``user-profiles``, which
-    ``format_thing()`` does not escape).
+    The table comes first: an undelimited table ends at the first ``:``, a
+    backtick- or angle-bracket-delimited one at its closing delimiter, so it
+    may contain ``:`` (``\u27e8a:b\u27e9:1`` is table ``a:b``, ID 1). It must
+    be an identifier, because ``HTTPTransaction`` writes it into its
+    statement. With ``any_table=True`` (the RPC methods, where the table is
+    data in a ``RecordId``) any non-empty table is accepted: a backtick- or
+    angle-bracket-delimited one is read back once (``\u27e8user-profiles\u27e9``
+    is ``user-profiles``, as SurrealQL reads it), any other is kept as written
+    (``user-profiles``, which ``format_thing()`` does not escape).
 
-    The ID, after the first ``:``, is read as:
+    The ID, after the ``:`` that ends the table, is read as:
 
     * an ``int`` when it is an optional ``-`` followed by digits whose value is
       within the signed 64-bit range; leading zeros are dropped, as the server

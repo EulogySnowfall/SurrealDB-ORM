@@ -1730,6 +1730,49 @@ class TestIssue331TokenCacheExpiryAndTable:
             wrong_token = _i331_jwt({"ID": wrong_id, "exp": int(time.time()) + 600})
             assert ColonTableUser.validate_token_local(wrong_token) is None
 
+    # The ID claim of a record whose ID is an array or an object, as SurrealDB
+    # 4.0.1 and 3.3.5 write it (and as ``RETURN $auth`` returns it over JSON):
+    # ``SIGNUP (CREATE type::record('users', [$t, $e]) ...)`` gives
+    # ``users:['acme', 'a@x']``.
+    OWN_COMPOSITE_IDS = [
+        "i331_staff:['acme', 'a@x']",
+        "i331_staff:{ a: 1, e: 'a@x' }",
+        "`i331_staff`:['acme', 'a:b']",
+        "⟨i331_staff⟩:{ a: 1 }",
+    ]
+
+    @pytest.mark.parametrize("record_id", OWN_COMPOSITE_IDS, ids=["array", "object", "backticks", "angle-brackets"])
+    def test_validate_token_local_own_array_or_object_id(self, record_id: str) -> None:
+        """#718 review — only the table part is read: an array or object ID of the own table is accepted."""
+        _, staff = self._models()
+        token = _i331_jwt({"ID": record_id, "exp": int(time.time()) + 600})
+        assert staff.validate_token_local(token) == record_id
+
+    @pytest.mark.parametrize(
+        "record_id",
+        ["i331_member:['acme', 'a@x']", "i331_staffer:{ a: 1 }", "`i331_staff_x`:['i331_staff']", "i331_staff"],
+        ids=["other-table-array", "table-name-prefix-object", "quoted-prefix-array", "bare-table"],
+    )
+    def test_validate_token_local_other_table_array_or_object_id(self, record_id: str) -> None:
+        """#718 review — an array or object ID does not make another table's record pass."""
+        _, staff = self._models()
+        token = _i331_jwt({"ID": record_id, "exp": int(time.time()) + 600})
+        assert staff.validate_token_local(token) is None
+
+    async def test_validate_token_json_auth_array_id(self) -> None:
+        """#718 review — a JSON ``$auth`` string with an array ID of the own table is accepted, another table's is not."""
+        member, staff = self._models()
+        record_id = "i331_staff:['acme', 'a@x']"
+        token = _i331_jwt({"ID": record_id, "exp": int(time.time()) + 600})
+        with patch.object(staff, "_create_auth_client", new=AsyncMock(return_value=_i331_client(record_id))):
+            assert await staff.validate_token(token) == record_id
+        # Same record under the member's own access claim, so only the table check can refuse it.
+        member_token = _i331_jwt({"ID": record_id, "AC": "i331_member_auth", "exp": int(time.time()) + 600})
+        client = _i331_client(record_id)
+        with patch.object(member, "_create_auth_client", new=AsyncMock(return_value=client)):
+            assert await member.validate_token(member_token) is None
+        client.query.assert_awaited()
+
     async def test_other_table_record_id_object_returns_none(self) -> None:
         """The table check reads the decoded RecordId, not a string prefix."""
         from src.surreal_sdk.protocol.cbor import RecordId
