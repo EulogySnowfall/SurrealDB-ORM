@@ -17,7 +17,12 @@ from ..fields.relation import on_delete_to_surql
 from ..surreal_function import SurrealFunc
 from ..types import FieldType
 from ..utils import escape_record_id, surql_string
-from .state import BUCKET_PERMISSION_KEYWORDS, BucketState, normalize_bucket_permissions
+from .state import (
+    BUCKET_PERMISSION_KEYWORDS,
+    GLOBAL_BUCKET_BACKEND,
+    BucketState,
+    normalize_bucket_permissions,
+)
 
 if TYPE_CHECKING:
     from .state import FieldState, TableState
@@ -442,12 +447,20 @@ def _render_element_types(table: str, name: str, field_type: str, *, flexible: b
     Align the element sub-fields SurrealDB derives for an array or set column.
 
     ``DEFINE FIELD tags ON t TYPE array<string>`` also defines ``tags.*`` as
-    ``string`` (and ``n.*.*`` for ``array<array<…>>``); a redefinition
-    re-derives them. ``ALTER FIELD tags ON t TYPE array<int>`` does not: it
-    leaves ``tags.*`` at ``string`` and the column then refuses every
-    non-empty value. Each element level SurrealDB derives itself for the new
-    type is therefore aligned the way the redefinition did it, and nothing
-    more: its TYPE, plus FLEXIBLE on a level whose type contains an object
+    ``string`` (and ``n.*.*`` for ``array<array<…>>``). On SurrealDB 4.x,
+    ``ALTER FIELD tags ON t TYPE array<int>`` re-derives ``tags.*`` as ``int``
+    and keeps its PERMISSIONS; the server derives nothing under a union
+    (``array<int> | object`` has no ``.*``); and a new type that derives no
+    element (``array<any>``, an untyped ``array``, ``any``) removes the
+    element, a hand-defined one included. SurrealDB 3.x left ``tags.*`` at
+    ``string`` on an ``ALTER``, and the column then refused every non-empty
+    value: that is what these statements were written for. On 4.x each of
+    them sets what the server already derived, and ``IF EXISTS`` skips a level
+    it did not derive (a union), so they are harmless and still needed for
+    FLEXIBLE (below).
+
+    Each element level the new type implies is aligned: its TYPE, plus
+    FLEXIBLE on a level whose type contains an object
     (:func:`_contains_object`) when the column is FLEXIBLE, or ``DROP
     FLEXIBLE`` on a level whose type contains none. Those are the only two
     modelled clauses a redefinition carried down to the elements. The field
@@ -459,38 +472,37 @@ def _render_element_types(table: str, name: str, field_type: str, *, flexible: b
 
     FLEXIBLE is never removed from an object element level: a non-FLEXIBLE
     redefinition left ``items.*`` FLEXIBLE too, and a FLEXIBLE set there by
-    hand must survive. Known limitation, the same as with the redefinition:
-    removing FLEXIBLE from an array column leaves its object element levels
-    FLEXIBLE. A ``RawSQL`` operation with
-    ``ALTER FIELD items.* ON <table> DROP FLEXIBLE;`` removes it.
+    hand must survive. Known limitation, on 4.x as well: removing FLEXIBLE
+    from an array column leaves its object element levels FLEXIBLE. A
+    ``RawSQL`` operation with ``ALTER FIELD items.* ON <table> DROP
+    FLEXIBLE;`` removes it.
 
     A level whose type contains no object always gets ``DROP FLEXIBLE``.
-    FLEXIBLE does nothing there, yet the server derives it (``int FLEXIBLE``
-    for the inner level of a FLEXIBLE ``array<array<int> | object>``, ``any
-    FLEXIBLE`` under ``array<any> | object``) and keeps it when a FLEXIBLE
-    ``array<object>`` is retyped to ``array<string>``. On such a level a
-    ``TYPE`` without ``DROP FLEXIBLE`` is refused (``FLEXIBLE can only be
-    used with types containing object``): the rollback of ``array<string>`` →
-    FLEXIBLE ``array<object>`` failed halfway and left the column refusing
-    every non-empty list. ``DROP FLEXIBLE`` is accepted on a level without
-    FLEXIBLE as well, and writing FLEXIBLE on such a type is a parse error,
-    so no hand-set clause can be lost.
+    FLEXIBLE does nothing there, yet SurrealDB 4.x keeps it on ``items.*``
+    when a FLEXIBLE ``array<object>`` is retyped to ``array<string>`` (3.x
+    also derived it under a union: ``int FLEXIBLE`` for the inner level of a
+    FLEXIBLE ``array<array<int> | object>``). On such a level a ``TYPE``
+    without ``DROP FLEXIBLE`` is refused (``FLEXIBLE can only be used with
+    types containing object``): the rollback of ``array<string>`` → FLEXIBLE
+    ``array<object>`` failed halfway and left the column refusing every
+    non-empty list. ``DROP FLEXIBLE`` is accepted on a level without FLEXIBLE
+    as well, and writing FLEXIBLE on such a type is a parse error, so no
+    hand-set clause can be lost.
 
     A typed element is always derived. An ``any`` element — ``array<any>``, an
-    untyped ``array`` or ``set`` — only under an optional column or a union, a
-    union anywhere on the path above that level (:func:`_is_union`):
-    ``option<array<any>>`` derives ``tags.*`` as ``any``, and widening
-    ``option<array<int>>`` to it has to widen ``tags.*`` too. Under a
-    non-optional ``array``/``array<any>`` the server derives nothing, so a
-    ``tags.*`` defined there by hand is left as it is, and the walk stops.
-    It also stops after an ``any`` level, ``any`` having no element of its
-    own.
+    untyped ``array`` or ``set`` — only under an optional column (and, on
+    3.x, under a union anywhere on the path above that level,
+    :func:`_is_union`): ``option<array<any>>`` derives ``tags.*`` as ``any``,
+    and widening ``option<array<int>>`` to it has to widen ``tags.*`` too.
+    Under a non-optional ``array``/``array<any>`` the server derives nothing,
+    so a ``tags.*`` defined there by hand afterwards is left as it is, and the
+    walk stops. It also stops after an ``any`` level, ``any`` having no
+    element of its own.
 
-    Known limitation, the same as with the redefinition: a non-optional
-    column taken from ``array<T>`` to ``array<any>``, to ``array`` or to
-    ``any`` keeps ``tags.*`` at ``T``. A ``RawSQL`` operation with
-    ``ALTER FIELD tags.* ON <table> TYPE any;`` or
-    ``REMOVE FIELD tags.* ON <table>;`` lifts it.
+    Known limitation: a ``tags.*`` defined by hand (an ``ASSERT`` on each
+    element, say) is removed by SurrealDB 4.x when the column is retyped to a
+    type that derives no element; re-define it in a ``RawSQL`` operation after
+    the change. (SurrealDB 3.x kept the old ``tags.*`` at ``T`` instead.)
 
     ``IF EXISTS`` because whether the server derived a level depends on the
     previous definition — none for a column that was not an array before —
@@ -906,6 +918,15 @@ class Operation(ABC):
     def describe(self) -> str:
         """Human-readable description of the operation."""
         return f"{self.__class__.__name__}"
+
+    def _check_forwards(self) -> None:
+        """Raise if ``forwards()`` would emit a statement the supported server refuses.
+
+        Called by ``forwards()`` and by ``MigrationExecutor.migrate()`` /
+        ``upgrade()`` before their first statement; never by ``backwards()``.
+        A no-op here.
+        """
+        return None
 
 
 @dataclass
@@ -1384,6 +1405,12 @@ class CreateIndex(Operation):
 
     Supports standard, unique, full-text search (BM25), and vector (HNSW) indexes.
 
+    One kind per index (UNIQUE, FULLTEXT or HNSW); ``forwards()`` raises
+    ``ValueError`` otherwise. SurrealDB 4.x refuses a ``DEFINE INDEX`` that
+    combines them (3.x stored only one). Construction does not check, so a
+    migration file holding such an operation still imports, lists and rolls
+    back (its ``backwards()`` is a plain ``REMOVE INDEX``).
+
     Example:
         # Unique index
         CreateIndex(table="users", name="email_idx", fields=["email"], unique=True)
@@ -1422,7 +1449,31 @@ class CreateIndex(Operation):
     concurrently: bool = False
     comment: str | None = None
 
+    def _check_forwards(self) -> None:
+        """Raise ``ValueError`` when more than one index kind is set.
+
+        The kinds are ``UNIQUE`` (``unique``), ``FULLTEXT``
+        (``search_analyzer``) and ``HNSW`` (``hnsw``). Parameters that only
+        apply to an unset kind (``bm25`` without ``search_analyzer``) are
+        ignored by ``forwards()`` and not checked here.
+        """
+        kinds = [
+            kind
+            for kind, enabled in (
+                ("UNIQUE", self.unique),
+                ("FULLTEXT", bool(self.search_analyzer)),
+                ("HNSW", self.hnsw),
+            )
+            if enabled
+        ]
+        if len(kinds) > 1:
+            raise ValueError(
+                f"CreateIndex {self.name!r} on {self.table!r} combines {' and '.join(kinds)}: "
+                "SurrealDB 4.x accepts one index kind per DEFINE INDEX. Define one index per kind."
+            )
+
     def forwards(self) -> str:
+        self._check_forwards()
         fields_str = ", ".join(self.fields)
         parts = [f"DEFINE INDEX {self.name} ON {self.table} FIELDS {fields_str}"]
 
@@ -1810,6 +1861,8 @@ def _render_define_bucket(
     Clauses come in the server's canonical order — ``READONLY BACKEND
     PERMISSIONS COMMENT`` — which is also how ``INFO FOR DB`` reports them.
     ``permissions=None`` renders no clause, which the server reads as ``FULL``.
+    ``backend=None`` renders ``BACKEND 'global://'``: SurrealDB 4.x requires a
+    ``BACKEND`` clause and names its global bucket that way.
 
     Args:
         name: Bucket name
@@ -1828,8 +1881,8 @@ def _render_define_bucket(
     parts.append(_render_bucket_name(name))
     if readonly:
         parts.append("READONLY")
-    if backend is not None:
-        parts.append(f"BACKEND {surql_string(backend)}")
+    # SurrealDB 4.x refuses a DEFINE BUCKET without BACKEND; None is the global bucket
+    parts.append(f"BACKEND {surql_string(GLOBAL_BUCKET_BACKEND if backend is None else backend)}")
     if permissions is not None:
         rule = normalize_bucket_permissions(permissions)
         parts.append(f"PERMISSIONS {rule}" if rule in BUCKET_PERMISSION_KEYWORDS else f"PERMISSIONS WHERE {rule}")
@@ -1842,11 +1895,6 @@ def _render_define_bucket(
 class DefineBucket(Operation):
     r"""
     Define a file storage bucket.
-
-    Experimental: follows SurrealDB's experimental ``files`` capability.
-    The server must be started with ``--allow-experimental=files``
-    (``SURREAL_CAPS_ALLOW_EXPERIMENTAL=files``); otherwise the statement fails
-    and the executor raises ``FilesNotEnabledError``.
 
     Warning:
         Without ``permissions`` the bucket is ``FULL``: every record user can
@@ -1861,10 +1909,13 @@ class DefineBucket(Operation):
     ``backend`` is a plain string passed to the server unchanged
     (``'memory'``, ``'file:/dir'`` with the directory in
     ``SURREAL_BUCKET_FOLDER_ALLOWLIST``…); the server rejects one it does not
-    support. ``None`` uses the server's global bucket
-    (``SURREAL_GLOBAL_BUCKET``). ``backend``, ``permissions`` and ``comment``
-    are migration-author text, like table permissions: never build them from
-    user input. A name that is not an identifier is written in backticks.
+    support. ``None`` is the server's global bucket, rendered
+    ``BACKEND 'global://'``; the server refuses it (``No global bucket has
+    been configured``) unless started with ``SURREAL_GLOBAL_BUCKET``.
+    SurrealDB 4.x requires a ``BACKEND``. ``backend``, ``permissions`` and
+    ``comment`` are migration-author text, like table permissions: never build
+    them from user input. A name that is not an identifier is written in
+    backticks.
 
     Example:
         DefineBucket("avatars", backend="memory", readonly=True,
@@ -1925,9 +1976,6 @@ class AlterBucket(Operation):
     """
     Redefine a file storage bucket that already exists.
 
-    Experimental: follows SurrealDB's experimental ``files`` capability.
-    The server must be started with ``--allow-experimental=files``.
-
     The statement is ``DEFINE BUCKET OVERWRITE``, which replaces the **whole**
     definition: an omitted ``PERMISSIONS`` becomes ``FULL`` and an omitted
     ``COMMENT`` is dropped. State every clause the bucket should keep.
@@ -1937,7 +1985,10 @@ class AlterBucket(Operation):
     import). Only an operation that knows it — ``previous_permissions`` set,
     as :meth:`from_bucket_states` always does — is reversible; without it
     ``backwards()`` is empty. ``previous_backend`` cannot be the signal:
-    ``None`` is a valid backend (the global bucket). The same warnings as
+    ``None`` is a valid backend: the server's global bucket, rendered
+    ``BACKEND 'global://'``; the server refuses it (``No global bucket has
+    been configured``) unless started with ``SURREAL_GLOBAL_BUCKET``.
+    SurrealDB 4.x requires a ``BACKEND``. The same warnings as
     :class:`DefineBucket` apply.
 
     Example:
@@ -2019,9 +2070,6 @@ class AlterBucket(Operation):
 class RemoveBucket(Operation):
     """
     Remove a file storage bucket.
-
-    Experimental: follows SurrealDB's experimental ``files`` capability.
-    The server must be started with ``--allow-experimental=files``.
 
     Irreversible: the bucket's definition is gone, and with a ``memory``
     backend so are its files. ``makemigrations`` holds it back unless

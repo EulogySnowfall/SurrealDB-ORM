@@ -12,6 +12,7 @@ Django-style migration system for SurrealDB schema versioning.
 - [Migration Operations](#migration-operations)
 - [Writing Custom Migrations](#writing-custom-migrations)
 - [Programmatic API](#programmatic-api)
+- [Upgrading to SurrealDB 4](upgrading-to-surrealdb-4.md)
 
 ---
 
@@ -307,34 +308,34 @@ from the database. Anything else on the field — a field-level `PERMISSIONS` cl
 set by hand, for instance — is left as the database has it (#195).
 
 For an array or set column, SurrealDB also keeps a field per element level
-(`tags.*` for `array<string>`, `n.*.*` for `array<array<int>>`), which `ALTER FIELD`
-on the column does not update. The alteration is therefore followed by one
-`ALTER FIELD IF EXISTS tags.* ON users TYPE int DROP FLEXIBLE;` per level, so changing
-a list's element type leaves the column writable. Each element level SurrealDB derives
-itself for the new type is aligned, its `TYPE`, plus `FLEXIBLE` on the levels that hold
-an object when the column is `FLEXIBLE`, as the redefinition did: a typed element
-always, an `any` element (`array<any>`, an untyped `array` or `set`) only under an
-optional column or a union — widening `option<array<int>>` to `option<array<any>>` emits
-`ALTER FIELD IF EXISTS tags.* ON users TYPE any DROP FLEXIBLE;` and nothing below it.
-Under a non-optional `array` or `array<any>` column the server derives nothing, and a
-`tags.*` defined there by hand is left as it is.
+(`tags.*` for `array<string>`, `n.*.*` for `array<array<int>>`). On SurrealDB 4.x,
+`ALTER FIELD` on the column re-derives those levels for the new type and keeps their
+`PERMISSIONS` (SurrealDB 3.x left them at the old type); nothing is derived under a
+union (`array<int> | object` has no `.*`); and a new type that derives no element
+(`array<any>`, an untyped `array` or `any`) **removes** the element level, a `tags.*`
+defined there by hand included. The alteration is still followed by one
+`ALTER FIELD IF EXISTS tags.* ON users TYPE int DROP FLEXIBLE;` per level the new type
+implies, outermost first: where the server already derived the same type it changes
+nothing, and `IF EXISTS` skips a level the server did not derive. `FLEXIBLE` is set on
+the levels that hold an object when the column is `FLEXIBLE`.
 
 A level whose type holds no object always gets `DROP FLEXIBLE`. `FLEXIBLE` does
-nothing on such a type, but the server can leave it there — it derives `int FLEXIBLE`
-for the inner level of a `FLEXIBLE` `array<array<int> | object>`, and a `FLEXIBLE`
+nothing on such a type, but the server can leave it there — a `FLEXIBLE`
 `array<object>` retyped to `array<string>` keeps `items.*` `FLEXIBLE` — and then
 refuses any `TYPE` on that level that does not also drop it (`FLEXIBLE can only be
 used with types containing object`). An object level keeps whatever `FLEXIBLE` it has
 unless the column is `FLEXIBLE`, which sets it.
 
-Known limitation, the same as with `DEFINE FIELD OVERWRITE` before: taking a
-non-optional column from `array<T>` to `array<any>`, to `array` or to `any` leaves
-`tags.*` at `T`, so the column still refuses non-`T` elements. Add a `RawSQL`
-operation with `ALTER FIELD tags.* ON users TYPE any;` (or
-`REMOVE FIELD tags.* ON users;`) to lift it. Likewise, removing `FLEXIBLE` from an
-array column leaves its object element levels `FLEXIBLE`, the same as with
-`DEFINE FIELD OVERWRITE` before: `items.*` still accepts undeclared keys. A `RawSQL`
-operation with `ALTER FIELD items.* ON users DROP FLEXIBLE;` removes it.
+Known limitations: removing `FLEXIBLE` from an array column leaves its object element
+levels `FLEXIBLE` (`items.*` still accepts undeclared keys); a `RawSQL` operation with
+`ALTER FIELD items.* ON users DROP FLEXIBLE;` removes it. A `tags.*` defined by hand
+(an `ASSERT` on each element, say) is removed by the server when the column is retyped
+to a type that derives no element; re-define it in a `RawSQL` operation after the
+change.
+
+On a populated SCHEMAFULL table, a database at compatibility level 4 refuses an
+alteration that narrows the type, whatever the rows hold: see
+[Compatibility level 4](#compatibility-level-4-schemachangerefusederror).
 
 The field must exist: altering a missing one fails the migration with
 `MigrationStatementError: ... The field 'email' does not exist`. Use `AddField` to
@@ -374,11 +375,41 @@ CreateIndex(
 )
 ```
 
+One index kind per `CreateIndex`: `unique=True`, `search_analyzer=...` (FULLTEXT) or
+`hnsw=True`. SurrealDB 4.x refuses a `DEFINE INDEX` that combines two of them (3.3
+accepted it and silently kept one kind, so a `unique=True, search_analyzer=...` index
+was not unique). Such an operation can be built, imported and rolled back (its
+`backwards()` is `REMOVE INDEX`), but `forwards()` and `show_sql()` raise `ValueError`,
+and `migrate()` raises it before sending any statement of any pending migration.
+Define one index per kind:
+
+```python
+CreateIndex(table="post", name="title_unique", fields=["title"], unique=True)
+CreateIndex(table="post", name="title_search", fields=["title"], search_analyzer="english", bm25=True)
+```
+
 ### DropIndex
 
 ```python
 DropIndex(table="users", name="old_index")
 ```
+
+### DefineBucket / AlterBucket / RemoveBucket
+
+```python
+DefineBucket("avatars", backend="memory", permissions="$action INSIDE ['get', 'head']")
+# DEFINE BUCKET avatars BACKEND 'memory' PERMISSIONS WHERE $action INSIDE ['get', 'head'];
+DefineBucket("shared")
+# DEFINE BUCKET shared BACKEND 'global://';
+```
+
+File storage is stable on SurrealDB 4.x and needs no server flag. SurrealDB 4.x
+requires a `BACKEND`: `backend=None` is the server's global bucket, rendered
+`BACKEND 'global://'`, which the server refuses (`No global bucket has been
+configured`) unless it was started with `SURREAL_GLOBAL_BUCKET`. A bucket defined
+without `permissions` is readable and writable by every record user (`PERMISSIONS
+FULL`). `RemoveBucket` is irreversible, so `makemigrations` holds it back without
+`--drop-missing`.
 
 ### DefineAccess
 
@@ -548,6 +579,63 @@ This covers `migrate()`, `rollback()` and `upgrade()`, including the SQL inside
 > is *not* recorded, so the next `migrate()` replays it from the start. Write
 > operations that tolerate a replay, or repair the schema by hand before
 > re-running.
+
+### Compatibility level 4: `SchemaChangeRefusedError`
+
+A database created by SurrealDB 4.x is at **compatibility level 4** (one upgraded
+from 3.x stays at level 3 until `ALTER DATABASE COMPATIBILITY 4`). On a SCHEMAFULL
+table that has rows, level 4 refuses a field change whose new definition does not
+accept every value the old one did (a narrower type, the rollback of a widening), or
+whose type does not accept NONE (a new required field, even with a `DEFAULT`). The
+server compares the two definitions and never reads the stored values, so the change
+is refused even when every row would fit. An empty table, a SCHEMALESS table, a
+widening and an `option<...>` field are accepted.
+
+The executor (`migrate()`, `rollback()`, data migrations) and `Model.define_table()`
+raise `SchemaChangeRefusedError` for that refusal, a `MigrationStatementError`
+subclass:
+
+```python
+from surreal_orm.migrations import MigrationExecutor, SchemaChangeRefusedError
+
+try:
+    await MigrationExecutor(Path("migrations")).migrate()
+except SchemaChangeRefusedError as exc:
+    print(exc.table, exc.field, exc.level, exc.reason)  # book tags 4 narrowing
+```
+
+| Attribute | Value |
+| --- | --- |
+| `table` | the table the server named (its raw name) |
+| `field` | the field, read back from SurrealQL (`"a-b"`, `"meta.k"`, `"tags.*"`) |
+| `level` | the database's compatibility level |
+| `reason` | `"narrowing"`, `"requires_value"` or `"other"` |
+| `server_message` | the server's text, unchanged |
+
+The message ends with the remedy: add `MIGRATE EXISTING ROWS` to the field definition
+in a `RawSQL` operation (until the `MigrateExistingRows` operation ships in 0.41.0),
+or apply the change to an empty table. `define_table()` cannot add it, so its message
+says to apply the change through a migration. The error pickles and copies with its
+attributes.
+
+`DatabaseIntrospector().introspect()` reads the level into
+`SchemaState.compatibility` (`4`, `3`, or `None` when the state was not read from a
+database); it takes no part in equality or `diff()`.
+
+Two table changes behave differently on a populated table at level 4:
+
+- **SCHEMALESS → SCHEMAFULL.** The diff emits the `AlterTable` before the
+  `AddField`s, and `define_table()` sends the table first. The switch is accepted,
+  then each required field is refused (`reason="requires_value"`), which leaves the
+  table SCHEMAFULL **without** those fields: writes that set them fail with `Found
+  field '<field>', but no such field exists`. Define the fields before the switch, or
+  add them with `MIGRATE EXISTING ROWS ... FALLBACK`, in a `RawSQL` operation.
+- **To `TYPE RELATION`.** A table holding records cannot become `TYPE RELATION`
+  (`Cannot make <table> TYPE RELATION: it holds ...`); this is a plain
+  `MigrationStatementError`. Delete the records first, or keep the table `TYPE ANY`.
+
+The [upgrade guide](upgrading-to-surrealdb-4.md) has the SurrealQL of both ways
+through, measured on SurrealDB 4.0.1.
 
 ### Introspect Models
 

@@ -74,7 +74,7 @@ class FieldType(StrEnum):
         - GEOMETRY: GeoJSON spatial data (point, line, polygon, etc.)
         - REGEX: Compiled regular expression
         - FILE: Pointer to a file in a bucket (can be typed: file<avatars>,
-          file<a | b>); experimental, behind SurrealDB's ``files`` capability
+          file<a | b>)
 
     Generic Type Syntax:
         For typed collections/references, use the generic() class method:

@@ -1,6 +1,6 @@
 # SurrealDB-ORM - Development Context
 
-> Context document for Claude AI - Last updated: November 2026 (0.39.9)
+> Context document for Claude AI - Last updated: December 2026 (0.40.0)
 
 ## Project Vision
 
@@ -10,17 +10,66 @@
 
 ---
 
-## Current Version: 0.39.9 (Beta) — SurrealDB 3.2.x – 3.3.x (tested 3.3.5)
+## Current Version: 0.40.0 (Beta) — SurrealDB 4.x, floor 4.0 (tested 4.0.1)
 
 ### Branch Strategy
 
 | Branch | SurrealDB  | ORM Version | Status                                           |
 | ------ | ---------- | ----------- | ------------------------------------------------ |
-| `main` | **3.3.5**  | 0.39.x      | Active development (SurrealDB 4.x from 0.40.0)   |
-| `v2`   | **2.7.0**  | 0.21.x      | Unmaintained from 0.39.0 (last release 0.21.62)  |
+| `main` | **4.0.1**  | 0.40.x      | Active development (SurrealDB 4.x)               |
+| `v3`   | **3.3.5**  | 0.39.x      | SurrealDB 3.x, bug and security fixes only       |
+| `v2`   | **2.7.0**  | 0.21.x      | Ended at 0.21.62                                 |
 
-SurrealDB 2.x users go to SurrealDB-ORM-lite. A permanent `v3` branch (3.x,
-bug and security fixes only) is cut from `main` right after 0.39.0.
+SurrealDB 2.x users go to SurrealDB-ORM-lite. The 0.39.x series ships from
+the permanent `v3` branch from 0.39.10; `main` publishes 0.40.0 and later
+only (its `publish.yml` refuses `v0.39*` tags, #702).
+
+### What's New in 0.40.0
+
+Roadmap v0.40.0, SurrealDB 4.x on `main` (#581 via #717, closing #582–#590
+and #660), plus two `NamedTuple` fixes contributed by `txltedxgod` (#661 via
+#689, #693 via #696) and CI for `v3` / the ended `v2` (#694, #702, #704,
+#708). Pin 4.0.1, floor 4.0. `v2`: n/a (ended); `v3` keeps 3.x.
+
+- **One PR on purpose:** moving the pin moves CI to 4.x, and the 4.x test
+  expectations fail on a 3.x CI, so split PRs would each be red on one side.
+  Tests expect the 4.x answers directly (no server-version helper): `main`
+  supports 4.x only, `v3` keeps the 3.x tests.
+- **No `--allow-experimental=files`**: file storage is stable on 4.x and the
+  4.x server refuses the flag and does not start. `FilesNotEnabledError`
+  stays exported (3.x only); removing it is a future major release.
+- **`first()` adds `ORDER BY id`** without `order_by()`: 4.x does not fix the
+  scan order. `RelationQuerySet.first()` / `RelationManager.first()` stay
+  unordered (ordering them is a #592 checklist item, with `QuerySet.last()`).
+- **Compatibility level 4** (a database created by 4.x): a narrowing or
+  required field change on a populated SCHEMAFULL table is refused until
+  `MIGRATE EXISTING ROWS`. `_check_statements()` maps that refusal to
+  `SchemaChangeRefusedError` (`MigrationStatementError` subclass, `table`,
+  `field`, `level`, `reason`, picklable) in `migrate()`, `upgrade()`,
+  `rollback()` and `define_table()`. `rollback()` re-raises a
+  `MigrationStatementError` as is on every server (it used to wrap it in a
+  `RuntimeError`). `SchemaState.compatibility` is informational only
+  (ignored by equality and `diff()`); `MigrateExistingRows` is 0.41.0 (#591).
+- **`CreateIndex` takes one kind** (UNIQUE / FULLTEXT / HNSW): checked in
+  `forwards()` and by a pre-pass over all pending migrations in `migrate()` /
+  `upgrade()`, never at construction, so a migration applied on 3.x still
+  imports and rolls back (`REMOVE INDEX`).
+- **Buckets:** `backend=None` renders `BACKEND 'global://'` (4.x refuses a
+  bare `DEFINE BUCKET`); `'global://'` parses back to `None`.
+  `FileInfo.etag` is `compare=False`.
+- **`NamedTuple`** is a plain tuple at the wire boundary (CBOR encoder,
+  `RecordId` walk, inlined dict variables): `type(value)(converted)` hands
+  every item to a `NamedTuple`'s first field.
+- **Known limitations / follow-ups:** unstable pages without `order_by()`;
+  hand-defined `tags.*` removed by a parent retype (#713); `INFO FOR TABLE`
+  `migrations` not read (#712); populated SCHEMALESS → SCHEMAFULL (#711) and
+  `TYPE RELATION` (#714); bucket levels (#715, 0.46.0); 3.x-era workarounds
+  such as the `Subquery` `LET` prelude (#147 XPASSes on 4.0.x) removed in
+  0.40.1 (#716).
+- Release-doc corrections carried here: `[0.39.9]` #402 bullet names the
+  change-feed reader (#692 item 9); `[0.39.10]` (released from `v3`) is
+  copied into `main`'s CHANGELOG with the `v3` release-chain checks and the
+  contributor credit (#710).
 
 ### What's New in 0.39.9
 

@@ -16,7 +16,15 @@ from surreal_sdk.utils import unescape_record_id
 
 from ..surreal_function import SurrealFunc, _surreal_func_from_server
 from ..utils import parse_surql_string
-from .state import ApiState, BucketState, EventState, FieldState, GraphQLConfigState, IndexState
+from .state import (
+    ApiState,
+    BucketState,
+    EventState,
+    FieldState,
+    GraphQLConfigState,
+    IndexState,
+    normalize_bucket_backend,
+)
 
 # Keywords that delimit clauses in a DEFINE FIELD statement.
 # Order matters: longer keywords first to avoid partial matches.
@@ -1159,8 +1167,8 @@ def _bucket_permission_rule(text: str, statement: str) -> tuple[str, str]:
 def parse_define_bucket(statement: str) -> BucketState:
     """Parse a DEFINE BUCKET statement into a BucketState.
 
-    Experimental: follows SurrealDB's experimental ``files`` capability.
-    Buckets exist only on a server started with ``--allow-experimental=files``.
+    SurrealDB 4.x requires a ``BACKEND``; ``BACKEND 'global://'`` names the
+    server's global bucket.
 
     Reads what ``INFO FOR DB`` reports under ``buckets`` — clauses in the
     order ``READONLY BACKEND PERMISSIONS COMMENT``, ``PERMISSIONS FULL`` when
@@ -1169,7 +1177,8 @@ def parse_define_bucket(statement: str) -> BucketState:
     accepted: ``OVERWRITE`` / ``IF NOT EXISTS``, the clauses in any order, a
     bare or backticked name (unescaped), either quote style. No
     ``PERMISSIONS`` clause reads as ``"FULL"``; a ``WHERE`` rule is kept as
-    written, without the keyword.
+    written, without the keyword. ``BACKEND 'global://'`` (the global bucket)
+    and no ``BACKEND`` clause both read as ``None``.
 
     Examples::
 
@@ -1230,7 +1239,7 @@ def parse_define_bucket(statement: str) -> BucketState:
             if rest and not rest[0].isspace():
                 raise ValueError(f"Not a DEFINE BUCKET statement: {statement!r}")
             if keyword == "BACKEND":
-                state.backend = value
+                state.backend = normalize_bucket_backend(value)
             else:
                 state.comment = value
         rest = rest.strip()

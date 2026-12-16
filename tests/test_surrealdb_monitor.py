@@ -128,6 +128,7 @@ class TestNoPrerelease:
             ("3.2.4", "3.3.0-beta.3"),
             ("3.2.4", "3.3.0-rc.1"),
             ("2.6.5", "2.7.0-beta.1"),
+            ("4.0.1", "4.1.0-beta.1"),
         ],
     )
     def test_prerelease_candidate_is_rejected(self, workflow: str, current: str, latest: str) -> None:
@@ -141,6 +142,7 @@ class TestNoPrerelease:
             # The state #163 left main in: a beta pin must not strand the repo.
             ("3.3.0-beta.3", "3.2.4"),
             ("3.3.0-beta.3", "3.3.0"),
+            ("4.0.0-beta.1", "4.0.1"),
         ],
     )
     def test_prerelease_pin_is_replaced_by_a_stable_release(self, workflow: str, current: str, latest: str) -> None:
@@ -150,12 +152,12 @@ class TestNoPrerelease:
         )
 
 
-def test_v3_release_query_excludes_prereleases() -> None:
-    """The 3.x monitor must filter pre-releases at the source (#163)."""
+def test_main_release_query_excludes_prereleases() -> None:
+    """The 4.x monitor must filter pre-releases at the source (#163)."""
     text = (WORKFLOW_DIR / "surrealdb-security.yml").read_text(encoding="utf-8")
-    query = next(line for line in text.splitlines() if 'startswith("v3.")' in line)
-    assert "select(.prerelease == false)" in query, "the v3 release query must exclude pre-releases (#163)"
-    assert "select(.draft == false)" in query, "the v3 release query must exclude drafts"
+    query = next(line for line in text.splitlines() if 'startswith("v4.")' in line)
+    assert "select(.prerelease == false)" in query, "the v4 release query must exclude pre-releases (#163)"
+    assert "select(.draft == false)" in query, "the v4 release query must exclude drafts"
 
 
 def test_pinned_version_is_not_a_prerelease() -> None:
@@ -199,7 +201,7 @@ class TestPrereleaseCanary:
 
     def test_it_only_considers_pre_releases(self) -> None:
         text = self._text()
-        query = next(line for line in text.splitlines() if 'startswith("v3.")' in line)
+        query = next(line for line in text.splitlines() if 'startswith("v4.")' in line)
         assert "select(.prerelease == true)" in query, "the canary is for pre-releases only"
         assert "select(.draft == false)" in query, "drafts are not testable releases"
 
@@ -260,18 +262,21 @@ def _canary_decide(version: str, pin: str) -> str:
     ("version", "pin", "expected"),
     [
         # The case that motivated the canary: a beta of the next minor line.
-        ("3.3.0-beta.3", "3.2.4", "true"),
-        ("3.3.0-rc.1", "3.2.4", "true"),
-        # Numeric, not lexical — "3.10.0" is ahead of "3.9.0" despite sorting below.
-        ("3.10.0-beta.1", "3.9.0", "true"),
+        ("4.1.0-beta.1", "4.0.1", "true"),
+        ("4.1.0-rc.1", "4.0.1", "true"),
+        # Numeric, not lexical — "4.10.0" is ahead of "4.9.0" despite sorting below.
+        ("4.10.0-beta.1", "4.9.0", "true"),
         # A pre-release of the pinned version teaches nothing.
-        ("3.2.4-beta.1", "3.2.4", "false"),
+        ("4.0.1-beta.1", "4.0.1", "false"),
         # Behind the pin.
-        ("3.1.0-beta.1", "3.2.4", "false"),
+        ("4.0.0-beta.1", "4.0.1", "false"),
         # Stable releases belong to the monitor, not here.
-        ("3.3.0", "3.2.4", "false"),
+        ("4.1.0", "4.0.1", "false"),
+        # main follows the 4.x line (#582): another major's pre-release is not its canary.
+        ("5.0.0-beta.1", "4.0.1", "false"),
+        ("3.4.0-beta.1", "4.0.1", "false"),
         # No open pre-release.
-        ("", "3.2.4", "false"),
+        ("", "4.0.1", "false"),
     ],
 )
 def test_canary_selection(version: str, pin: str, expected: str) -> None:
@@ -484,7 +489,20 @@ REAL_API_ORDER: list[dict[str, object]] = [
     _rel("v3.1.0-beta.1", prerelease=True),
 ]
 
-V3 = "surrealdb-security.yml"
+# What the main monitor sees once SurrealDB 4.x ships, in API order: a 3.x
+# backport and a pre-release of the next 4.x minor are created after v4.0.1,
+# and a 5.0.0 is there to prove another major is never proposed (#582).
+MAIN_API_ORDER: list[dict[str, object]] = [
+    _rel("v3.3.6"),
+    _rel("v4.1.0-beta.1", prerelease=True),
+    _rel("v4.0.1"),
+    _rel("v4.0.0"),
+    _rel("v4.0.0-beta.1", prerelease=True),
+    *REAL_API_ORDER,
+]
+
+# The main monitor follows the 4.x line (#582); the v3 branch monitor keeps 3.3.
+MAIN = "surrealdb-security.yml"
 V3_BRANCH = "surrealdb-v3-security.yml"
 RELEASES = "repos/surrealdb/surrealdb/releases"
 
@@ -608,23 +626,30 @@ def _monitor(tmp_path: Path, workflow: str, **kwargs: Any) -> StepRun:
 class TestNewestReleaseIsSelected:
     """Regression tests for #234: newest by version, not first in API order."""
 
-    def test_v3_picks_the_newest_stable_not_the_first_listed(self, tmp_path: Path) -> None:
-        run = _monitor(tmp_path, V3, releases=REAL_API_ORDER, pin="3.3.0")
+    def test_main_picks_the_newest_4x_stable_not_the_first_listed(self, tmp_path: Path) -> None:
+        run = _monitor(tmp_path, MAIN, releases=[_rel("v5.0.0"), *MAIN_API_ORDER], pin="4.0.0")
         assert run.returncode == 0, run.log
-        assert run.latest == "3.3.4", f"v3.2.6 is listed first but 3.3.4 is newer (#234)\n{run.log}"
+        assert run.latest == "4.0.1", f"v3.3.6 is listed first but 4.0.1 is the newest 4.x (#234, #582)\n{run.log}"
         assert run.outputs["has-update"] == "true", run.log
 
-    def test_v3_on_the_newest_stable_is_up_to_date(self, tmp_path: Path) -> None:
-        run = _monitor(tmp_path, V3, releases=REAL_API_ORDER, pin="3.3.4")
+    def test_main_on_the_newest_4x_stable_is_up_to_date(self, tmp_path: Path) -> None:
+        run = _monitor(tmp_path, MAIN, releases=[_rel("v5.0.0"), *MAIN_API_ORDER], pin="4.0.1")
         assert run.returncode == 0, run.log
-        assert run.latest == "3.3.4", run.log
+        assert run.latest == "4.0.1", run.log
         assert run.outputs["has-update"] == "false", run.log
+
+    def test_main_never_proposes_a_3x_release(self, tmp_path: Path) -> None:
+        """A 3.x release belongs to the v3 branch monitor, even one newer than the old 3.x pin."""
+        run = _monitor(tmp_path, MAIN, releases=REAL_API_ORDER, pin="4.0.1")
+        assert run.returncode == 0, run.log
+        assert run.outputs.get("has-update") == "false", run.log
+        assert run.latest in (None, ""), run.log
 
     @pytest.mark.parametrize(
         ("workflow", "releases", "pin", "expected"),
         [
             # Page size 2: the newest release of the line is only on page 3.
-            (V3, [_rel("v3.2.7"), _rel("v3.2.6"), _rel("v2.7.1"), _rel("v2.7.0"), _rel("v3.3.5")], "3.3.4", "3.3.5"),
+            (MAIN, [_rel("v4.0.2"), _rel("v3.3.7"), _rel("v3.3.6"), _rel("v5.0.0"), _rel("v4.1.0")], "4.0.1", "4.1.0"),
         ],
     )
     def test_every_page_is_read(
@@ -639,19 +664,19 @@ class TestNewestReleaseIsSelected:
         ("workflow", "releases", "pin", "expected"),
         [
             (
-                V3,
+                MAIN,
                 [
-                    _rel("v3.4.0", draft=True),
+                    _rel("v4.1.0", draft=True),
                     # Mislabelled: a pre-release tag without the pre-release flag.
-                    # `sort -V` ranks it above 3.3.4, so it must be dropped first.
-                    _rel("v3.4.0-rc.1"),
-                    _rel("v3.4.0-beta.2", prerelease=True),
-                    _rel("v4.0.0"),
-                    _rel("v2.7.1"),
-                    *REAL_API_ORDER,
+                    # `sort -V` ranks it above 4.0.1, so it must be dropped first.
+                    _rel("v4.1.0-rc.1"),
+                    _rel("v4.1.0-beta.2", prerelease=True),
+                    _rel("v5.0.0"),
+                    _rel("v3.4.0"),
+                    *MAIN_API_ORDER,
                 ],
-                "3.3.0",
-                "3.3.4",
+                "4.0.0",
+                "4.0.1",
             ),
         ],
     )
@@ -665,8 +690,8 @@ class TestNewestReleaseIsSelected:
     @pytest.mark.parametrize(
         ("workflow", "releases", "pin"),
         [
-            # No stable 3.x release at all, and the newest release overall is 4.0.0.
-            (V3, [_rel("v4.0.0"), _rel("v3.4.0-beta.1", prerelease=True), _rel("v2.7.0")], "3.3.4"),
+            # No stable 4.x release at all, and the newest release overall is 5.0.0.
+            (MAIN, [_rel("v5.0.0"), _rel("v4.1.0-beta.1", prerelease=True), _rel("v3.3.6")], "4.0.1"),
         ],
     )
     def test_no_release_of_the_line_is_a_no_op_not_a_fallback(
@@ -676,22 +701,24 @@ class TestNewestReleaseIsSelected:
         assert run.returncode == 0, run.log
         assert run.outputs.get("has-update") == "false", (
             f"{workflow}: with no stable release of its own line the monitor must do nothing — "
-            f"`releases/latest` is the newest release of any line, here 4.0.0\n{run.log}"
+            f"`releases/latest` is the newest release of any line, here 5.0.0\n{run.log}"
         )
         assert run.latest in (None, ""), run.log
         assert not any(arg.partition("?")[0].endswith("/releases/latest") for call in run.calls for arg in call), run.calls
 
-    @pytest.mark.parametrize("workflow", [V3, V3_BRANCH])
+    @pytest.mark.parametrize("workflow", [MAIN, V3_BRANCH])
     def test_an_unreachable_api_fails_the_run(self, tmp_path: Path, workflow: str) -> None:
         """An outage must not read as "nothing to do": the run goes red."""
-        run = _monitor(tmp_path, workflow, releases=REAL_API_ORDER, pin="3.3.0", fail=True)
+        run = _monitor(
+            tmp_path, workflow, releases=MAIN_API_ORDER, pin={MAIN: "4.0.0", V3_BRANCH: "3.3.0"}[workflow], fail=True
+        )
         assert run.returncode != 0, f"{workflow}: an API failure ended green\n{run.log}"
         assert run.outputs.get("has-update") != "true", run.log
 
-    @pytest.mark.parametrize("workflow", [V3, V3_BRANCH])
+    @pytest.mark.parametrize("workflow", [MAIN, V3_BRANCH])
     def test_the_list_is_read_100_releases_per_page(self, tmp_path: Path, workflow: str) -> None:
         """The API's default page is 30 releases: six requests per run in 2026, and growing."""
-        run = _monitor(tmp_path, workflow, releases=REAL_API_ORDER, pin="3.3.4")
+        run = _monitor(tmp_path, workflow, releases=MAIN_API_ORDER, pin={MAIN: "4.0.1", V3_BRANCH: "3.3.4"}[workflow])
         assert run.returncode == 0, run.log
         list_calls = [call for call in run.calls if any(arg.partition("?")[0] == RELEASES for arg in call)]
         assert list_calls, run.calls
@@ -709,44 +736,57 @@ class TestSecurityDetectionFollowsTheChosenRelease:
     @pytest.mark.parametrize(
         ("workflow", "tag", "pin", "notes", "title"),
         [
-            (V3, "v3.3.4", "3.3.0", "Fixes CVE-2026-12345 in the HTTP layer.", ""),
-            (V3, "v3.3.4", "3.3.0", "Bug fixes.", "Security hotfix 3.3.4"),
+            (MAIN, "v4.0.1", "4.0.0", "Fixes CVE-2026-12345 in the HTTP layer.", ""),
+            (MAIN, "v4.0.1", "4.0.0", "Bug fixes.", "Security hotfix 4.0.1"),
         ],
     )
     def test_security_release_beyond_the_first_page(
         self, tmp_path: Path, workflow: str, tag: str, pin: str, notes: str, title: str
     ) -> None:
-        releases = [{**r, "name": title or r["name"], "body": notes} if r["tag_name"] == tag else r for r in REAL_API_ORDER]
+        releases = [{**r, "name": title or r["name"], "body": notes} if r["tag_name"] == tag else r for r in MAIN_API_ORDER]
         # One release per page: the chosen one is never on the first page.
         run = _monitor(tmp_path, workflow, releases=releases, pin=pin, page_size=1)
         assert run.returncode == 0, run.log
         assert run.latest == tag.removeprefix("v"), run.log
         assert run.outputs["is-security-patch"] == "true", f"{workflow}: security release not detected\n{run.log}"
 
-    @pytest.mark.parametrize(("workflow", "version", "pin"), [(V3, "3.3.5", "3.3.4")])
+    @pytest.mark.parametrize(("workflow", "version", "pin"), [(MAIN, "4.0.2", "4.0.1")])
     def test_a_dispatched_version_without_a_release_entry(self, tmp_path: Path, workflow: str, version: str, pin: str) -> None:
         """Image tags can exist without a GitHub Release (#155): the lookup must not abort the run."""
-        run = _monitor(tmp_path, workflow, releases=REAL_API_ORDER, pin=pin, inputs={"surrealdb_version": version})
+        run = _monitor(tmp_path, workflow, releases=MAIN_API_ORDER, pin=pin, inputs={"surrealdb_version": version})
         assert run.returncode == 0, run.log
         assert run.latest == version, run.log
         assert run.outputs["has-update"] == "true", run.log
         assert run.outputs["is-security-patch"] == "false", run.log
 
 
-def test_v3_dispatched_version_of_another_major_is_refused(tmp_path: Path) -> None:
-    """The 3.x monitor never proposes another major, even on a manual dispatch."""
-    run = _monitor(tmp_path, V3, releases=REAL_API_ORDER, pin="3.3.4", inputs={"surrealdb_version": "4.0.0"})
-    assert run.returncode != 0, f"a dispatched 4.0.0 was accepted\n{run.log}"
-    assert run.outputs.get("has-update") != "true", run.log
+@pytest.mark.parametrize("force_update", ["false", "true"])
+@pytest.mark.parametrize("version", ["3.3.6", "5.0.0", "4.1.0-beta.1", "4.0.2-rc.1"])
+def test_main_dispatched_version_outside_the_4x_stable_line_is_refused(tmp_path: Path, version: str, force_update: str) -> None:
+    """The 4.x monitor never proposes another major or a pre-release, even on a forced manual dispatch.
+
+    A dispatched pre-release used to pass the shape check and be held back only
+    by the pre-release guard, which `force_update` overrides (#163, #582).
+    """
+    run = _monitor(
+        tmp_path,
+        MAIN,
+        releases=[_rel(f"v{version}", prerelease="-" in version), *MAIN_API_ORDER],
+        pin="4.0.1",
+        inputs={"surrealdb_version": version, "force_update": force_update},
+    )
+    assert run.returncode != 0, f"a dispatched {version} was accepted\n{run.log}"
+    assert "has-update" not in run.outputs, run.log
+    assert "latest-version" not in run.outputs, run.log
 
 
 @pytest.mark.parametrize(
     ("workflow", "version", "pin"),
     [
-        (V3, "3.3", "3.3.4"),
-        (V3, "3.3.5 ", "3.3.4"),
-        (V3, "3.3.x", "3.3.4"),
-        (V3, "3.3.5\n3.3.6", "3.3.4"),
+        (MAIN, "4.0", "4.0.1"),
+        (MAIN, "4.0.2 ", "4.0.1"),
+        (MAIN, "4.0.x", "4.0.1"),
+        (MAIN, "4.0.2\n4.0.3", "4.0.1"),
     ],
 )
 def test_a_dispatched_version_must_be_a_whole_version_of_the_line(
@@ -757,7 +797,7 @@ def test_a_dispatched_version_must_be_a_whole_version_of_the_line(
     Only the text before the first dot was checked, so `3.3` (a floating image
     tag) or a value with trailing text was accepted as a candidate.
     """
-    run = _monitor(tmp_path, workflow, releases=REAL_API_ORDER, pin=pin, inputs={"surrealdb_version": version})
+    run = _monitor(tmp_path, workflow, releases=MAIN_API_ORDER, pin=pin, inputs={"surrealdb_version": version})
     assert run.returncode != 0, f"{workflow}: dispatched {version!r} was accepted\n{run.log}"
     assert "has-update" not in run.outputs, run.log
     assert "latest-version" not in run.outputs, run.log
@@ -792,45 +832,50 @@ class TestCanaryPicksTheNewestPrerelease:
             # A backport pre-release on an older line, created last, listed first.
             (
                 [
-                    _rel("v3.2.7-beta.1", prerelease=True),
-                    _rel("v3.4.0-beta.2", prerelease=True),
+                    _rel("v4.0.2-beta.1", prerelease=True),
+                    _rel("v4.1.0-beta.2", prerelease=True),
+                    _rel("v4.1.0-beta.1", prerelease=True),
+                    # Another major's pre-releases are never the 4.x canary's (#582).
+                    _rel("v5.0.0-beta.1", prerelease=True),
                     _rel("v3.4.0-beta.1", prerelease=True),
-                    *REAL_API_ORDER,
+                    *MAIN_API_ORDER,
                 ],
-                "3.4.0-beta.2",
+                "4.1.0-beta.2",
             ),
             # Numeric, not lexical.
             (
-                [_rel("v3.4.0-beta.9", prerelease=True), _rel("v3.4.0-beta.10", prerelease=True), *REAL_API_ORDER],
-                "3.4.0-beta.10",
+                [_rel("v4.1.0-beta.9", prerelease=True), _rel("v4.1.0-beta.10", prerelease=True), *MAIN_API_ORDER],
+                "4.1.0-beta.10",
             ),
         ],
     )
     def test_newest_prerelease_by_version(self, tmp_path: Path, releases: list[dict[str, object]], expected: str) -> None:
-        run = _canary(tmp_path, releases=releases, pin="3.3.4")
+        run = _canary(tmp_path, releases=releases, pin="4.0.1")
         assert run.returncode == 0, run.log
         assert run.outputs["version"] == expected, run.log
         assert run.outputs["found"] == "true", run.log
 
     def test_every_page_is_read(self, tmp_path: Path) -> None:
-        releases = [_rel("v3.3.4"), _rel("v3.3.3"), _rel("v3.4.0-beta.1", prerelease=True)]
-        run = _canary(tmp_path, releases=releases, pin="3.3.4", page_size=1)
+        releases = [_rel("v4.0.1"), _rel("v4.0.0"), _rel("v4.1.0-beta.1", prerelease=True)]
+        run = _canary(tmp_path, releases=releases, pin="4.0.1", page_size=1)
         assert run.returncode == 0, run.log
-        assert run.outputs["version"] == "3.4.0-beta.1", run.log
+        assert run.outputs["version"] == "4.1.0-beta.1", run.log
 
     def test_no_prerelease_ahead_of_the_pin(self, tmp_path: Path) -> None:
-        run = _canary(tmp_path, releases=REAL_API_ORDER, pin="3.3.4")
+        # Only v4.0.0-beta.1 is left among the 4.x pre-releases: behind the pin.
+        releases = [r for r in MAIN_API_ORDER if r["tag_name"] != "v4.1.0-beta.1"]
+        run = _canary(tmp_path, releases=releases, pin="4.0.1")
         assert run.returncode == 0, run.log
         assert run.outputs["found"] == "false", run.log
 
     def test_an_unreachable_api_fails_the_run(self, tmp_path: Path) -> None:
-        """An outage must not read as "No open v3.x pre-release": the run goes red."""
-        run = _canary(tmp_path, releases=REAL_API_ORDER, pin="3.3.4", fail=True)
+        """An outage must not read as "No open v4.x pre-release": the run goes red."""
+        run = _canary(tmp_path, releases=MAIN_API_ORDER, pin="4.0.1", fail=True)
         assert run.returncode != 0, f"an API failure ended green\n{run.log}"
         assert run.outputs.get("found") != "true", run.log
 
     def test_the_list_is_read_100_releases_per_page(self, tmp_path: Path) -> None:
-        run = _canary(tmp_path, releases=REAL_API_ORDER, pin="3.3.4")
+        run = _canary(tmp_path, releases=MAIN_API_ORDER, pin="4.0.1")
         assert run.returncode == 0, run.log
         assert run.calls, run.log
         assert all(f"{RELEASES}?per_page=100" in call for call in run.calls), run.calls
@@ -1041,7 +1086,7 @@ _CHECK_RELEASE_OUTPUTS = {"latest-version", "current-version", "has-update", "is
 
 # (workflow, a version its consumers accept, versions they refuse)
 _VERSION_SHAPES = [
-    pytest.param(V3, "3.4.0", ["4.0.0", "2.7.1", "3.3.6-rc.1", "3.3", "v3.3.6", "3.x.0"], id="main-3.x"),
+    pytest.param(MAIN, "4.1.0", ["5.0.0", "3.3.6", "4.0.2-rc.1", "4.0", "v4.0.2", "4.x.0"], id="main-4.x"),
     pytest.param(V3_BRANCH, "3.3.6", ["3.4.0", "4.0.0", "3.2.7", "3.3.6-rc.1", "3.3", "v3.3.6"], id="v3-3.3.x"),
 ]
 _CONSUMERS = ("test-new-version", "auto-update", "create-failure-issue")
@@ -1073,7 +1118,7 @@ class TestCheckReleaseOutputs:
         )
 
     def test_release_entry_text_is_not_copied_into_the_outputs(self, tmp_path: Path, workflow: str) -> None:
-        pin, tag = {V3: ("3.3.0", "v3.3.4"), V3_BRANCH: ("3.3.4", "v3.3.5")}[workflow]
+        pin, tag = {MAIN: ("4.0.1", "v4.0.2"), V3_BRANCH: ("3.3.4", "v3.3.5")}[workflow]
         notes = "Fixes CVE-2026-40002.\n\nSecond paragraph marker-7f3a.\nlast line marker-7f3a"
         releases = [_rel(tag, body=notes), *REAL_API_ORDER]
         run = _monitor(tmp_path, workflow, releases=releases, pin=pin)
@@ -1251,7 +1296,7 @@ class TestCheckReleaseRunsOnMainOnly:
 
 def test_the_3x_monitor_header_records_the_pin_decision() -> None:
     """#698 item 2: main keeps its pin PRs (option a) but no bump while on 0.39.x."""
-    text = (WORKFLOW_DIR / V3).read_text(encoding="utf-8")
+    text = (WORKFLOW_DIR / MAIN).read_text(encoding="utf-8")
     header = text[: text.index("\nname:")]
     assert "#698" in header
     assert "0.39.x" in header and "v3" in header
@@ -1274,7 +1319,14 @@ _DEP_ENV = {"DEP_NAMES": "tornado", "UPDATE_TYPE": "security", "PR_NUMBER": "7"}
 # releases nothing in the 0.39 series, which v3 owns.
 _BUMP_SITES = [
     pytest.param(
-        V3, "auto-update", "main", {"NEW_VERSION": "3.3.6"}, "0.40.0", "0.40.1", "chore/release-v0.40.1", id="main-3.x-monitor"
+        MAIN,
+        "auto-update",
+        "main",
+        {"NEW_VERSION": "3.3.6"},
+        "0.40.0",
+        "0.40.1",
+        "chore/release-v0.40.1",
+        id="main-3.x-monitor",
     ),
     pytest.param(
         V3_BRANCH,
@@ -1310,7 +1362,7 @@ _BUMP_SITES = [
 
 # The bump sites on main, which stop on 0.39.x.
 _MAIN_BUMP_SITES = [
-    pytest.param(V3, "auto-update", {"NEW_VERSION": "3.3.6"}, "chore/release-v", id="main-3.x-monitor"),
+    pytest.param(MAIN, "auto-update", {"NEW_VERSION": "3.3.6"}, "chore/release-v", id="main-3.x-monitor"),
     pytest.param(_DEPENDABOT, "automerge", {"BASE_BRANCH": "main", **_DEP_ENV}, "chore/version-bump-", id="dependabot-main"),
 ]
 

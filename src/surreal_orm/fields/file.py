@@ -1,10 +1,8 @@
 """
 File pointer fields for SurrealDB file storage.
 
-Experimental: follows SurrealDB's experimental ``files`` capability. The
-server must be started with ``--allow-experimental=files`` (or
-``SURREAL_CAPS_ALLOW_EXPERIMENTAL=files``) for the files themselves to be
-stored and read; the fields only hold pointers.
+The fields only hold pointers; the files themselves live in the server's
+buckets (stable file storage on SurrealDB 4.x, no server flag).
 
 A file field holds a :class:`~surreal_sdk.files.FileRef` (``f"bucket:/key"``
 in SurrealQL, CBOR tag 55 on the wire) restricted to the buckets named in the
@@ -87,9 +85,6 @@ class FileField:
     """
     A field holding a pointer to a file in one of the named buckets.
 
-    Experimental: follows SurrealDB's experimental ``files`` capability; the
-    server needs ``--allow-experimental=files``.
-
     ``FileField["avatars"]`` resolves to
     ``Annotated[FileRef | None, _FileMarker(("avatars",)), Field(default=None)]``
     and maps to the column type ``option<file<avatars>>``;
@@ -135,9 +130,6 @@ class ImageField:
     """
     A :class:`FileField` whose uploads must be images.
 
-    Experimental: follows SurrealDB's experimental ``files`` capability; the
-    server needs ``--allow-experimental=files``.
-
     Same pointer, buckets, column type and default rules as :class:`FileField`
     (the union forms need ``= None``). The image check applies to the data
     given to ``upload_file()``, which must start with a PNG, JPEG, GIF or WebP
@@ -167,9 +159,6 @@ def _get_file_marker(field_type: Any) -> _FileMarker | None:
 def is_file_field(field_type: Any) -> bool:
     """
     Whether *field_type* is a :class:`FileField` or :class:`ImageField` (also inside ``| None``).
-
-    Experimental: follows SurrealDB's experimental ``files`` capability; the
-    server needs ``--allow-experimental=files`` for the files themselves.
     """
     return _get_file_marker(field_type) is not None
 
@@ -177,9 +166,6 @@ def is_file_field(field_type: Any) -> bool:
 def is_image_field(field_type: Any) -> bool:
     """
     Whether *field_type* is an :class:`ImageField` (also inside ``| None``).
-
-    Experimental: follows SurrealDB's experimental ``files`` capability; the
-    server needs ``--allow-experimental=files`` for the files themselves.
     """
     marker = _get_file_marker(field_type)
     return marker is not None and marker.image
@@ -188,9 +174,6 @@ def is_image_field(field_type: Any) -> bool:
 def get_file_buckets(field_type: Any) -> tuple[str, ...] | None:
     """
     The bucket names a file field accepts, in the order written.
-
-    Experimental: follows SurrealDB's experimental ``files`` capability; the
-    server needs ``--allow-experimental=files`` for the files themselves.
 
     Returns:
         ``("avatars",)`` for ``FileField["avatars"]``, or ``None`` when

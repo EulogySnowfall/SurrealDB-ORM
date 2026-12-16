@@ -139,7 +139,7 @@ __all__ = [
     "Encrypted",
     "VectorField",
     "ReferencesField",
-    # File storage (experimental: SurrealDB files capability)
+    # File storage
     "FileField",
     "ImageField",
     "FileRef",
@@ -227,4 +227,4 @@ __all__ = [
     "retry_on_conflict",
 ]
 
-__version__ = "0.39.9"
+__version__ = "0.40.0"
