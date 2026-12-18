@@ -27,6 +27,12 @@ A write made with ``tx=`` (the instance writes, the relation writes and
 transaction commits, so a read cached by another task before the commit is not
 served afterwards; a rollback drops nothing more.
 
+A ``.cache()`` read whose reply arrives after a drop of its table is not
+stored: every drop moves the table's generation, the read captures it before
+sending its query, and ``set()`` refuses an entry whose generation moved in
+between.  The read still returns the reply it got; the next read queries the
+database.
+
 A write the server rejects (the method raises) may leave the entries in place;
 a write that succeeds always drops them.  Anything else that writes behind the
 ORM's back — ``raw_query()``, ``call_function()``, a ``DEFINE EVENT``, another
@@ -109,6 +115,13 @@ class QueryCache:
     _cache: dict[str, _CacheEntry] = {}
     _table_keys: dict[tuple[_Location, str], set[str]] = {}  # (location, table) → cache keys
     _signals_connected: bool = False
+    # Generations: a clock bumped by every drop.  A table's generation is the
+    # clock value of its last drop (``_invalidate_table()``), or of the last
+    # ``clear()`` when that is later.  Never reset, so a capture taken before a
+    # drop never compares equal after it.
+    _generation_clock: int = 0
+    _table_generations: dict[str, int] = {}
+    _cleared_at: int = 0
     _COMMIT_KEY = "surreal_orm.cache.invalidate"  # namespaces the per-transaction commit callbacks
 
     # ── Public API ───────────────────────────────────────────────────────
@@ -199,6 +212,7 @@ class QueryCache:
         ttl: int | None = None,
         *,
         connection: ConnectionIdentity | None = None,
+        generations: dict[str, int] | None = None,
     ) -> None:
         """
         Store a query result in the cache.
@@ -213,11 +227,19 @@ class QueryCache:
                 connection); a write through *any* connection drops every entry
                 of the table, whatever identity it was stored with.  Should be
                 the identity passed to ``make_key``.
+            generations: The table generations captured with
+                ``_capture_generations()`` before the query was sent.  When
+                any of them has moved since (a write or ``invalidate()``
+                dropped that table while the query was in flight), nothing is
+                stored: the result may predate the write.  Omitted, the result
+                is stored unconditionally.
         """
         # The invalidation handlers must be in place before anything is cached,
         # whether or not configure() was ever called.
         cls._connect_signals()
         if not cls._enabled:
+            return
+        if generations is not None and generations != cls._capture_generations(*generations):
             return
 
         # Re-setting an existing key must not leave it indexed under a stale bucket.
@@ -255,6 +277,7 @@ class QueryCache:
         """Remove all entries from the cache."""
         cls._cache.clear()
         cls._table_keys.clear()
+        cls._cleared_at = cls._next_generation()
 
     @classmethod
     def stats(cls) -> dict[str, Any]:
@@ -295,15 +318,33 @@ class QueryCache:
         return (name, config.url, config.namespace, config.database)
 
     @classmethod
+    def _next_generation(cls) -> int:
+        cls._generation_clock += 1
+        return cls._generation_clock
+
+    @classmethod
+    def _capture_generations(cls, *tables: str) -> dict[str, int]:
+        """Return the current generation of each of *tables*.
+
+        A read that caches its result calls this before sending its query and
+        passes the result to ``set()``, which stores nothing if a table was
+        dropped (``_invalidate_table()`` or ``clear()``) in between.
+        """
+        return {table: max(cls._table_generations.get(table, 0), cls._cleared_at) for table in tables}
+
+    @classmethod
     def _invalidate_table(cls, table: str) -> int:
         """Remove every cached entry of *table*, on every connection.
 
         Keyed by table name rather than model, for writes to a table that may
         have no model (a relation's edge table, a many-to-many through table).
+        Also moves the table's generation, so a read of *table* already in
+        flight does not store its reply (see ``set()``).
 
         Returns:
             The number of entries removed.
         """
+        cls._table_generations[table] = cls._next_generation()
         removed = 0
         for bucket in [b for b in cls._table_keys if b[1] == table]:
             removed += cls._drop_bucket(bucket)

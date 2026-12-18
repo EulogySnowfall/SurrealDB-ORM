@@ -908,6 +908,10 @@ A write made inside a transaction (`save(tx=tx)`, `update(tx=tx)`, `merge(..., t
 table's entries when it is issued and again once the transaction commits, so a read another task cached before the
 commit is not served afterwards; a rollback drops nothing more.
 
+A cached read whose reply arrives after one of these drops (the read was sent before the write, the reply came
+back after it) returns that reply but does not store it: the next read queries the database. The same holds for
+`QueryCache.invalidate()` and `QueryCache.clear()` called while a read is in flight.
+
 A write the server rejects (the method raises) may leave the entries in place. Writes the ORM does not see are not
 tracked: after `raw_query()`, `call_function()`, a `DEFINE EVENT` or a write from another process, call
 `QueryCache.invalidate(Model)` yourself, or rely on the TTL.

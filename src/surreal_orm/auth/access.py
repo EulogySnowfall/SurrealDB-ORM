@@ -118,6 +118,10 @@ def _warn_unset_required_fields(model: type["BaseSurrealModel"], signup_fields: 
     unset, so a sign-up fails on a SCHEMAFULL table and the record cannot be
     loaded into the model on a schemaless one.
 
+    Read-only fields (see :func:`_is_read_only`) are named in a sentence of
+    their own: ``signup_fields`` refuses them, so their hint suggests a
+    default or ``server_fields`` only.
+
     A warning, not an error: the server may still fill the field (a
     ``DEFINE FIELD ... VALUE`` or an event the model does not declare as
     ``Computed``), and raising would break ``define_access()``,
@@ -144,16 +148,30 @@ def _warn_unset_required_fields(model: type["BaseSurrealModel"], signup_fields: 
         and name not in server_fields
         and _find_marker(field_info.annotation, field_info.metadata, (_ManyToManyMarker, _RelationMarker)) is None
     ]
-    if missing:
-        names = ", ".join(repr(name) for name in missing)
-        warnings.warn(
+    if not missing:
+        return
+    # signup_fields refuses a read-only field (get_signup_field_names()), so
+    # those are named apart, with a hint that does not point at it.
+    read_only = [name for name in missing if _is_read_only(model.model_fields[name])]
+    writable = [name for name in missing if name not in read_only]
+    parts: list[str] = []
+    if writable:
+        names = ", ".join(repr(name) for name in writable)
+        parts.append(
             f"{model.__name__} has required fields that the SIGNUP clause never sets: {names}. "
             "A sign-up cannot give them a value. List the ones a caller provides in "
             "SurrealConfigDict(signup_fields=[...]), the ones the server sets in server_fields, "
-            "or give them a default.",
-            UserWarning,
-            stacklevel=3,
+            "or give them a default."
         )
+    if read_only:
+        names = ", ".join(repr(name) for name in read_only)
+        lead = "Read-only required fields" if writable else f"{model.__name__} has read-only required fields"
+        parts.append(
+            f"{lead} that the SIGNUP clause never sets: {names}. "
+            "A sign-up cannot give them a value: give them a default, "
+            "or list them in server_fields if the server sets them."
+        )
+    warnings.warn(" ".join(parts), UserWarning, stacklevel=3)
 
 
 def build_signup_fields(
