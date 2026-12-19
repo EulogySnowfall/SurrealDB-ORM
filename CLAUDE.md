@@ -1,6 +1,6 @@
 # SurrealDB-ORM - Development Context
 
-> Context document for Claude AI - Last updated: December 2026 (0.39.11)
+> Context document for Claude AI - Last updated: December 2026 (0.39.12)
 
 ## Project Vision
 
@@ -10,7 +10,7 @@
 
 ---
 
-## Current Version: 0.39.11 (Beta) — SurrealDB 3.2.x – 3.3.x (tested 3.3.5)
+## Current Version: 0.39.12 (Beta) — SurrealDB 3.2.x – 3.3.x (tested 3.3.5)
 
 ### Branch Strategy
 
@@ -24,6 +24,38 @@ SurrealDB 2.x users go to SurrealDB-ORM-lite. The permanent `v3` branch was
 cut from `main` at 0.39.9 and releases every 0.39.x from 0.39.10; `main`
 released 0.40.0 (SurrealDB 4.x) on 2026-12-16 and publishes 0.40.0 and later
 only.
+
+### What's New in 0.39.12
+
+Two ports of `main` fixes contributed by `txltedxgod`: #734 via #737 (port
+of #719; `surreal_sdk/connection/http.py`, `docs/sdk.md`) and #733 via #738
+(port of #718; `surreal_sdk/utils.py`, `surreal_orm/auth/mixins.py`). Pin
+unchanged (3.3.5). `v2`: not needed, the line ended at 0.21.62.
+
+- **`import_database()` checks the rights before the upload.** The server
+  refuses a `POST /import` on its headers alone and drops the connection
+  without reading the body; `httpx` writes the whole body first, so a large
+  dump surfaced as `DataImportError(code=None)`. A first `POST /import` with
+  only `OPTION IMPORT;\n` (always read in full, runs nothing, no side effect
+  on 3.2.6 / 3.3.5, no database created) raises the server's `403` / `401`
+  and the dump is not sent. Both requests count as in flight; the check runs
+  under the connection's timeout, the dump with none. Still `code=None`:
+  rights lost between the two requests, or a body refused after its start.
+- **One split for a `table:id` string.** `_split_record_reference()` ends a
+  backtick or angle-bracket table at its closing delimiter;
+  `_record_reference_table()` returns only the table, so `_is_own_record()`
+  accepts any ID after it (array and object IDs included) and reads an
+  escaped table name the way SurrealQL does. `_parse_record_reference()`
+  shares the split: `` `a\`:x `` is now malformed, a bare delimited table
+  holding `:` is a bare table (`_to_thing()` refuses it with a new message).
+- The ports apply unchanged on 3.3.5; no 4.x wording was carried over.
+- Release-doc corrections carried here: `[0.39.11]` intro and README name
+  the `generations=` keyword (#736 item 5); `[0.39.8]` and `[0.39.11]`
+  known limitations marked resolved for #733 / #734.
+- **Open:** `_record_table()` in the change-feed reader could read escaped
+  tables through `_record_reference_table()` (review suggestion on #738);
+  the `close()` / `kill()` items of 0.39.11 (#736); #689 (`NamedTuple` in
+  the CBOR encoder) is still `main` only.
 
 ### What's New in 0.39.11
 
@@ -59,7 +91,8 @@ Two ports of `main` review follow-ups: #728 via #731 (port of #724;
 - **Open:** a cancelled or failing `_cleanup()` in `close()` keeps the live
   state, and `kill()` keeps the callback while its request is in flight
   (review suggestions on #724). Not on 0.39.x yet: #718 (port #733), #719
-  (port #734), #689 (`NamedTuple` in the CBOR encoder).
+  (port #734), #689 (`NamedTuple` in the CBOR encoder). #733 and #734
+  shipped in 0.39.12.
 
 ### What's New in 0.39.10
 
@@ -154,9 +187,10 @@ One fix, #375 via #676 (`surreal_orm/auth/mixins.py` only). Pin unchanged
   first assertion.
 - Release-doc corrections: 0.35.1 known limitation marked resolved;
   `refresh_access_token()` added to 0.35.1's routed auth methods.
-- **Open (review suggestion on #676):** for a string ID, `_is_own_record()`
-  strips a quoted table's delimiters without unescaping inside them, so a
-  table name that needs escaping never matches; reading it through
+- **Open (review suggestion on #676; resolved in 0.39.12, #733):** for a
+  string ID, `_is_own_record()` strips a quoted table's delimiters without
+  unescaping inside them, so a table name that needs escaping never
+  matches; reading it through
   `surreal_sdk.utils._parse_record_reference(..., any_table=True)` is the
   suggested fix.
 
