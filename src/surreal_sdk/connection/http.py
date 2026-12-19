@@ -67,6 +67,15 @@ type DumpSource = str | os.PathLike[str] | bytes | SupportsReadBytes | AsyncIter
 #: Size of the chunks ``import_database()`` reads from a path, a stream or ``bytes``.
 _IMPORT_CHUNK_SIZE = 64 * 1024
 
+#: Body of the permission check ``import_database()`` sends before the dump.
+#: The server answers a ``POST /import`` it refuses on the request alone (no
+#: import rights, rejected token) without reading the body, then drops the
+#: connection; with a large body still being sent, the client sees the reset
+#: instead of the ``403``. A body this small is always read in full, so the
+#: refusal comes back as a response. The option alone runs nothing: ``200``
+#: with ``[]`` for a user allowed to import (measured on 3.2.6 and 3.3.5).
+_IMPORT_PREFLIGHT_BODY = b"OPTION IMPORT;\n"
+
 
 async def _read_chunks(stream: SupportsReadBytes) -> AsyncGenerator[bytes, None]:
     """``stream``'s bytes in chunks of ``_IMPORT_CHUNK_SIZE``, each read in a worker thread."""
@@ -971,10 +980,25 @@ class HTTPConnection(BaseSurrealConnection):
         The server allows imports to a root, namespace or database ``OWNER``
         user only.
 
-        The transfer has no client timeout and counts as in flight for the
-        whole upload, so ``reconnect()`` waits for it (up to its drain
-        timeout, after which it is cut). There is no transient-``401``
-        re-mint: a rejected token is raised with ``code=401``.
+        **Two requests.** The server refuses a request it cannot accept on
+        its headers alone (no import rights, rejected token) without reading
+        the body, and drops the connection: with a large body still being
+        sent, that refusal used to surface as a closed connection. So the
+        dump is preceded by a permission check, a ``POST /import`` whose body
+        is only ``OPTION IMPORT;`` (always read in full, runs nothing), and
+        is sent only once that check is answered ``200``. A refusal of the
+        check raises its status and the server's message, and the dump is
+        not sent. The check cannot cover what changes between the two
+        requests (rights revoked, token expiring in between), nor a body the
+        server refuses after reading its start (one without
+        ``OPTION IMPORT;``): a large dump refused that way can still surface
+        as a closed connection, ``code`` ``None``.
+
+        The check uses the connection's timeout; the upload has no client
+        timeout. Both count as in flight, so ``reconnect()`` waits for them
+        (up to its drain timeout, after which they are cut), and
+        ``close()`` cuts them. There is no transient-``401`` re-mint: a
+        rejected token is raised with ``code=401``.
 
         Args:
             source: The dump to restore.
@@ -983,16 +1007,18 @@ class HTTPConnection(BaseSurrealConnection):
             TypeError: At the call, if ``source`` is none of the types above.
             ConnectionError: If not connected (nothing is sent).
             OSError: If the path cannot be opened or read.
+            Exception: Whatever an async iterable ``source`` raises, as is.
             DataImportError: If the server rejects statements
                 (``Import failed: {k} statement(s) rejected; first: …``,
                 ``errors`` every message, ``code`` the HTTP status: 422 on
-                SurrealDB 3.3, 200 on 3.2); if it answers with another status
-                (``Import failed: HTTP {code} - …``, e.g. 400 for a body
-                without ``OPTION IMPORT;``, 403 for a user without import
-                rights); or if the connection fails during the transfer
-                (``code`` is ``None``, the ``httpx`` error is ``__cause__``),
-                which is also what a server that rejects the request before
-                reading a large body looks like.
+                SurrealDB 3.3, 200 on 3.2); if it answers the check or the
+                upload with another status (``Import failed: HTTP {code} -
+                …``, e.g. 403 for a user without import rights, 401 for a
+                rejected token, 400 for a body without ``OPTION IMPORT;``); or
+                if the connection fails during either request (``code`` is
+                ``None``, the ``httpx`` error is ``__cause__``), which is also
+                what a server that refuses a large dump after the check looks
+                like.
         """
         if not isinstance(source, (bytes, bytearray, memoryview, str, os.PathLike, AsyncIterable)) and not callable(
             getattr(source, "read", None)
@@ -1014,14 +1040,22 @@ class HTTPConnection(BaseSurrealConnection):
             else:
                 body = _read_chunks(source)
             try:
-                response = await client.post("/import", content=body, headers=self._import_headers, timeout=None)
-            except httpx.TransportError as exc:
-                raise DataImportError(
-                    f"Import failed: the connection was closed during the upload ({exc!r}); the server stops "
-                    "reading a body it rejects up front: one that does not start with OPTION IMPORT;, a user "
-                    "without import rights, or a missing database",
-                    errors=[repr(exc)],
-                ) from exc
+                try:
+                    check = await client.post("/import", content=_IMPORT_PREFLIGHT_BODY, headers=self._import_headers)
+                except httpx.TransportError as exc:
+                    raise DataImportError(
+                        f"Import failed: the connection failed during the permission check before the upload ({exc!r})",
+                        errors=[repr(exc)],
+                    ) from exc
+                self._check_import_response(check)
+                try:
+                    response = await client.post("/import", content=body, headers=self._import_headers, timeout=None)
+                except httpx.TransportError as exc:
+                    raise DataImportError(
+                        f"Import failed: the connection was closed during the upload ({exc!r}); the server stops "
+                        "reading a body it rejects up front, such as one that does not start with OPTION IMPORT;",
+                        errors=[repr(exc)],
+                    ) from exc
             finally:
                 await body.aclose()
                 if owned is not None:
