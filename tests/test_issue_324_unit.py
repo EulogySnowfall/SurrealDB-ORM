@@ -24,7 +24,7 @@ from src.surreal_orm.utils import format_thing
 from src.surreal_sdk.connection.http import HTTPConnection
 from src.surreal_sdk.connection.websocket import WebSocketConnection
 from src.surreal_sdk.protocol.cbor import RecordId
-from src.surreal_sdk.utils import _integer_record_id, _parse_record_reference
+from src.surreal_sdk.utils import _integer_record_id, _parse_record_reference, _record_reference_table
 
 T = "i324_nodes"
 
@@ -84,6 +84,9 @@ MALFORMED = [
     f"{T}:⟨⟩",
     f"{T}:[1, 2]",
     f"{T}:{{a: 1}}",
+    # The escaped backtick does not close the table, so the table is never
+    # closed (the server refuses it too). Read as table ``a\`` before #680.
+    "`a\\`:x",
 ]
 
 #: Tables that are not identifiers: refused where the table is written into the
@@ -97,6 +100,11 @@ NON_IDENTIFIER_TABLES: list[tuple[str, str, int | str]] = [
     ("`user-profiles`:abc", "user-profiles", "abc"),
     ("⟨user-profiles⟩:abc", "user-profiles", "abc"),
     ("`a\\`b`:x", "a`b", "x"),
+    # #680: a delimited table ends at its closing delimiter, so it may hold a
+    # ``:`` (SurrealDB writes ``type::record('a:b', 'x')`` as ``\`a:b\`:x``).
+    ("`a:b`:x", "a:b", "x"),
+    ("⟨a:b⟩:1", "a:b", 1),
+    ("`a\\`:b`:x", "a`:b", "x"),
 ]
 
 GENERATORS = [f"{T}:rand()", f"{T}:ulid()", f"{T}:uuid()"]
@@ -144,6 +152,12 @@ class TestParser:
         ref = _parse_record_reference(T, "thing")
         assert (ref.table, ref.id) == (T, None)
 
+    @pytest.mark.parametrize("thing", ["`a:b`", "⟨a:b⟩"])
+    def test_bare_delimited_table_with_a_colon(self, thing: str) -> None:
+        """#680 — the ``:`` inside the delimiters is part of the table, not a separator."""
+        ref = _parse_record_reference(thing, "thing", any_table=True)
+        assert (ref.table, ref.id) == ("a:b", None)
+
     @pytest.mark.parametrize("thing", MALFORMED)
     def test_malformed_reference_raises(self, thing: str) -> None:
         with pytest.raises(ValueError, match="Invalid thing"):
@@ -168,6 +182,34 @@ class TestParser:
         assert (ref.id, ref.generator) == ("ulid()", False)
 
 
+class TestRecordReferenceTable:
+    """#680 — the table of a ``$auth`` record ID string, whatever its ID.
+
+    The ID claim of a record whose ID is an array or an object reads
+    ``users:['acme', 'a@x']`` / ``users:{ a: 1 }`` (SurrealDB 4.0.1 and
+    3.3.5), which :func:`_parse_record_reference` refuses.
+    """
+
+    @pytest.mark.parametrize(
+        ("thing", "table"),
+        [
+            ("users:['acme', 'a@x']", "users"),
+            ("users:{ a: 1, e: 'a@x' }", "users"),
+            ("`a:b`:['x', 'y']", "a:b"),
+            ("⟨a:b⟩:{ a: 1 }", "a:b"),
+            ("`a\\`:b`:x", "a`:b"),
+            ("`a-b`:['x']", "a-b"),
+            (f"{T}:1", T),
+        ],
+    )
+    def test_reads_the_table_only(self, thing: str, table: str) -> None:
+        assert _record_reference_table(thing) == table
+
+    @pytest.mark.parametrize("thing", [T, "`a:b`", "⟨a:b⟩", f"{T}:", ":x", "``:x", "`a\\`:x", "`t:x", "⟨a⟩b:x"])
+    def test_no_table_of_a_record(self, thing: str) -> None:
+        assert _record_reference_table(thing) is None
+
+
 class TestToThing:
     @pytest.mark.parametrize("cls", CONNECTIONS)
     @pytest.mark.parametrize(("thing", "record_id"), REFERENCES)
@@ -179,6 +221,16 @@ class TestToThing:
     @pytest.mark.parametrize("cls", CONNECTIONS)
     def test_bare_table_stays_a_string(self, cls: type) -> None:
         assert _conn(cls)._to_thing(T) == T
+
+    @pytest.mark.parametrize("cls", CONNECTIONS)
+    @pytest.mark.parametrize("thing", ["`a:b`", "⟨a:b⟩"])
+    def test_bare_delimited_table_with_a_colon_is_not_a_record(self, cls: type, thing: str) -> None:
+        """#680 — under CBOR a ``:`` sends the string to the reference parser, which reads a bare table.
+
+        It used to fail as a malformed delimited table (split at the first ``:``).
+        """
+        with pytest.raises(ValueError, match="expected a 'table:id' reference"):
+            _conn(cls)._to_thing(thing)
 
     @pytest.mark.parametrize("cls", CONNECTIONS)
     @pytest.mark.parametrize("thing", [t for t in MALFORMED if ":" in t])
