@@ -25,6 +25,7 @@ from src.surreal_orm.migrations.operations import AddField, DefineApi, RemoveApi
 from src.surreal_orm.migrations.state import ApiState, FieldState, SchemaState, TableState
 from src.surreal_orm.model_base import BaseSurrealModel, SurrealConfigDict, clear_model_registry
 from src.surreal_orm.types import FieldType, TableType
+from surreal_sdk.protocol.cbor import RecordId
 
 
 @pytest.fixture(autouse=True)
@@ -126,6 +127,9 @@ class TestRefreshAccessToken:
             )
         )
         mock_ephemeral.close = AsyncMock()
+        # RETURN $auth on the refreshed session names the record to fetch.
+        session_record = RecordId(table="TestUser", id="1")
+        mock_ephemeral.query = AsyncMock(return_value=MagicMock(first_result=MagicMock(result=session_record)))
 
         mock_root = AsyncMock()
         mock_user_result = MagicMock(
@@ -140,7 +144,6 @@ class TestRefreshAccessToken:
 
         with (
             patch.object(TestUser, "_create_auth_client", new=AsyncMock(return_value=mock_ephemeral)),
-            patch.object(TestUser, "validate_token_local", return_value="TestUser:1"),
             patch(
                 "src.surreal_orm.connection_manager.SurrealDBConnectionManager",
                 new=MagicMock(
@@ -160,8 +163,15 @@ class TestRefreshAccessToken:
             # Must NOT call authenticate
             mock_ephemeral.authenticate.assert_not_called()
 
+            # The record read is the one $auth names, bound as returned.
+            mock_ephemeral.query.assert_awaited_once_with("RETURN $auth")
+            sql, variables = mock_root.query.await_args.args
+            assert sql == "SELECT * FROM TestUser WHERE id = type::record($record_id)"
+            assert variables == {"record_id": session_record}
+
             # Must return AuthResult
             assert isinstance(result, AuthResult)
+            assert result.user.id == "1"
             assert result.token == "new_access_token"
             assert result.refresh_token == "new_refresh_token"
 
@@ -215,6 +225,8 @@ class TestRefreshAccessToken:
             )
         )
         mock_ephemeral.close = AsyncMock()
+        session_record = RecordId(table="TestUser", id="1")
+        mock_ephemeral.query = AsyncMock(return_value=MagicMock(first_result=MagicMock(result=session_record)))
 
         mock_root = AsyncMock()
         mock_root.query = AsyncMock(
@@ -230,7 +242,6 @@ class TestRefreshAccessToken:
 
         with (
             patch.object(TestUser, "_create_auth_client", new=AsyncMock(return_value=mock_ephemeral)),
-            patch.object(TestUser, "validate_token_local", return_value="TestUser:1"),
             patch(
                 "src.surreal_orm.connection_manager.SurrealDBConnectionManager",
                 new=MagicMock(
@@ -241,6 +252,8 @@ class TestRefreshAccessToken:
         ):
             result = await TestUser.refresh_access_token("refresh_v1")
             assert result.refresh_token == "refresh_v2_rotated"
+            assert mock_root.query.await_args.args[1] == {"record_id": session_record}
+            assert result.user.id == "1"
 
 
 # ==================== DefineApi / RemoveApi ====================

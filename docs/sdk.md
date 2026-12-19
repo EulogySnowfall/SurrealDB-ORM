@@ -762,8 +762,18 @@ The subscription survives a reconnect: once the session is restored, the
 connection re-creates the live query and `handle_change` keeps receiving its
 notifications, now under a new id (`conn.live_queries` lists the current ids).
 `conn.kill()` accepts the id `live()` returned or the current one, and a killed
-query is never re-created. `LiveQuery.subscribe()` behaves the same way; its
-`live_id` follows the re-created query, and `unsubscribe()` ends it.
+query is never re-created. If the `kill` request itself fails (the socket
+dropped, a timeout), the error reaches the caller but the callback is removed
+anyway: `conn.live_queries` no longer lists the id. `LiveQuery.subscribe()`
+behaves the same way; its `live_id` follows the re-created query, and
+`unsubscribe()` ends it.
+
+`conn.close()` drops every live subscription of the connection. A later
+`conn.connect()` starts with none, and a reconnect after it re-creates nothing
+registered before `close()`: subscribe again on the new session. A
+`LiveSelectStream` or `LiveQuery` bound to the closed connection receives
+nothing more; its `stop()` / `unsubscribe()` does no harm. A failed `connect()`
+and a reconnect that gives up keep the subscriptions.
 
 ### Live Select Stream (v0.5.0)
 
@@ -884,7 +894,10 @@ async with db.live_select(
 A subscription whose `LIVE SELECT` fails during the resubscribe (an error from
 the server, a timeout, the socket lost again) stays registered under its
 previous id and is retried by the next reconnect; until then it receives
-nothing. Stopping it (`stop()`, `kill()`, `unsubscribe()`) unregisters it, so
+nothing. Each such failure is logged as a `WARNING` on the
+`surreal_sdk.connection.websocket` logger, naming the table and the error
+(a subscription stopped while its re-creation is in flight is not).
+Stopping it (`stop()`, `kill()`, `unsubscribe()`) unregisters it, so
 it is never re-created after that. A notification that arrives in the same read
 as the `LIVE SELECT` reply, before the subscription knows its id, is held
 briefly and delivered once the id is registered.
@@ -1006,6 +1019,23 @@ in-memory storage and SurrealKV select nothing for any instant after the epoch. 
 stream started from a datetime there emits one `RuntimeWarning` when it misses a
 change written after its start, and keeps polling. Prefer a versionstamp
 (`since=0` reads the whole retained feed).
+
+Finding "now" is a search over versionstamps, not over entries: exponential `SHOW
+CHANGES … LIMIT 1` probes until one is empty, then bisection. A versionstamp is the
+commit time in milliseconds shifted by 16 bits (one millisecond is 2^16
+versionstamps), so the step only outgrows the gaps between entries once it has
+doubled many times. Until then each probe lands on the next entry. On a small feed
+that costs about two probes per entry: one to find each entry, then about as many
+to narrow down past the last one. Five entries take about 10 probes and twenty
+about 40, whatever time they span. The span only matters once the entries
+outnumber about 16 + log2(gap between them in milliseconds): a thousand entries
+written within one second take about 52. The total never exceeds 130. Each probe
+is a small request, sent one after the other. On a small feed this is more round
+trips than one plain read of the feed would take; it is the price of a bound that
+does not grow with a large feed. A read with `since=None` pays it once, when it
+resolves its start. A datetime start pays it once, at the first empty poll at least
+5 s after the start, then sends one extra probe before each empty poll, until a
+window is non-empty or the stream has warned.
 
 An entry holds every change one transaction made to the table. `QuerySet.changes()`
 yields one event per change, so its `cursor` stays on the entry until the entry's
