@@ -976,8 +976,12 @@ class AuthenticatedUserMixin:
             token was issued for (``$auth``), fetched by its record ID.
 
         Raises:
-            SurrealDbError: If the refresh token is invalid or expired, or
-                the session record cannot be read after the refresh.
+            SurrealDbError: If the refresh token is invalid or expired
+                (``Token refresh failed: ...``), or the session record cannot
+                be read after the server accepted it (``Token refresh
+                succeeded but the session record could not be read: ...``).
+                In the second case the refresh token passed in is already
+                revoked and the new pair is lost: sign in again.
             DoesNotExist: If the session record no longer exists.
 
         Example:
@@ -1010,22 +1014,33 @@ class AuthenticatedUserMixin:
         # Via RPC: signin({ns, db, ac, refresh: "..."})
         client = await cls._create_auth_client()
         try:
-            response = await client.signin(
-                namespace=namespace,
-                database=database,
-                access=access_name,
-                refresh=refresh_token,
-            )
+            try:
+                response = await client.signin(
+                    namespace=namespace,
+                    database=database,
+                    access=access_name,
+                    refresh=refresh_token,
+                )
 
-            if not response.success or not response.token:
-                raise SurrealDbError(f"Token refresh failed: {response.raw}")
+                if not response.success or not response.token:
+                    raise SurrealDbError(f"Token refresh failed: {response.raw}")
 
-            new_token = response.token
-            new_refresh = response.refresh_token
-            # Read $auth while the ephemeral session is still open.
-            session_record = await cls._read_session_record(client)
-        except (SurrealDBError, AuthenticationError, QueryError) as e:
-            raise SurrealDbError(f"Token refresh failed: {e}") from e
+                new_token = response.token
+                new_refresh = response.refresh_token
+            except (SurrealDBError, AuthenticationError, QueryError) as e:
+                raise SurrealDbError(f"Token refresh failed: {e}") from e
+
+            # The server has rotated the refresh token from here on: the one
+            # passed in is revoked, so a failure to read $auth must not be
+            # reported as a failed refresh (a retry with it cannot succeed).
+            try:
+                # Read $auth while the ephemeral session is still open.
+                session_record = await cls._read_session_record(client)
+            except (SurrealDBError, AuthenticationError, QueryError) as e:
+                raise SurrealDbError(
+                    f"Token refresh succeeded but the session record could not be read: {e}. "
+                    "The refresh token passed in is revoked; sign in again."
+                ) from e
         finally:
             await client.close()
 
