@@ -1249,9 +1249,10 @@ class TestDocstrings4x:
 
 #: The thematic notebooks that gained a SurrealDB 4.x section (D11), with phrases each must hold.
 NOTEBOOKS_4X: dict[str, tuple[str, ...]] = {
-    "00_setup.ipynb": ("SurrealDB 4.x", "surrealdb/surrealdb:v4.0.1 start --user root --pass root memory"),
+    "00_setup.ipynb": ("SurrealDB 4.x", "surrealdb/surrealdb:v4.0.2 start --user root --pass root memory"),
     "02_queries_filters.ipynb": ("QueryLogger", "ORDER BY id LIMIT 1", "order_by()", "relation manager's `first()`"),
     "13_migrations_schema.ipynb": (
+        "surrealdb/surrealdb:v4.0.2 start --user root --pass root memory",
         "state.compatibility",
         "except SchemaChangeRefusedError",
         "exc.reason",
