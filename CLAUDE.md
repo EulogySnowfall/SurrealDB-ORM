@@ -1,6 +1,6 @@
 # SurrealDB-ORM - Development Context
 
-> Context document for Claude AI - Last updated: November 2026 (0.39.10)
+> Context document for Claude AI - Last updated: December 2026 (0.39.11)
 
 ## Project Vision
 
@@ -10,19 +10,56 @@
 
 ---
 
-## Current Version: 0.39.10 (Beta) — SurrealDB 3.2.x – 3.3.x (tested 3.3.5)
+## Current Version: 0.39.11 (Beta) — SurrealDB 3.2.x – 3.3.x (tested 3.3.5)
 
 ### Branch Strategy
 
 | Branch | SurrealDB  | ORM Version | Status                                           |
 | ------ | ---------- | ----------- | ------------------------------------------------ |
-| `main` | **3.3.5**  | 0.40.0 next | Active development (SurrealDB 4.x from 0.40.0)   |
+| `main` | **4.0.2**  | 0.40.x      | Active development (SurrealDB 4.x)               |
 | `v3`   | **3.3.5**  | 0.39.x      | SurrealDB 3.x, bug and security fixes only       |
-| `v2`   | **2.7.0**  | 0.21.x      | Unmaintained from 0.39.0 (last release 0.21.62)  |
+| `v2`   | **2.7.0**  | 0.21.x      | Ended at 0.21.62                                 |
 
 SurrealDB 2.x users go to SurrealDB-ORM-lite. The permanent `v3` branch was
 cut from `main` at 0.39.9 and releases every 0.39.x from 0.39.10; `main`
-releases 0.40.0 next.
+released 0.40.0 (SurrealDB 4.x) on 2026-12-16 and publishes 0.40.0 and later
+only.
+
+### What's New in 0.39.11
+
+Two ports of `main` review follow-ups: #728 via #731 (port of #724;
+`surreal_sdk/connection/websocket.py`, `docs/sdk.md`) and #727 via #732
+(port of #723; `cache.py`, `query_set.py`, `auth/mixins.py`,
+`auth/access.py`, docstrings, `docs/orm.md`, `docs/sdk.md`). Pin unchanged
+(3.3.5). `v2`: not needed, the line ended at 0.21.62.
+
+- **Live-query state on `WebSocketConnection`.** `_resubscribe_all()` logs a
+  `WARNING` (module logger) per failed re-creation of a subscription still
+  registered, `DEBUG` for one stopped mid-flight (the registry decides, not
+  the exception type); no timed retry. `kill()` pops the callback in a
+  `finally`. `close()` clears `_live_subscriptions`, `_live_callbacks`,
+  `_live_id_aliases` and `_held_notifications` after `_cleanup()`; a failed
+  `connect()` and an exhausted reconnect keep them (not cleared in
+  `_cleanup()` on purpose). Behaviour change: `close()` then `connect()`
+  starts with no live subscription.
+- **Per-table cache generations.** `QueryCache` moves a table's generation
+  on every drop (`_invalidate_table()`, so `invalidate()`, the write
+  handlers, the commit callback) and on `clear()`; `QuerySet.exec()`
+  captures it before sending and `set(generations=...)` stores nothing when
+  it moved. `exec()` is the only `set()` caller; `set()` without
+  `generations=` is unchanged.
+- **`refresh_access_token()`** reads `$auth` in its own `try`, as `signup()`
+  does: `Token refresh succeeded but the session record could not be read`.
+  The sign-up warning names read-only fields apart (hint: a default or
+  `server_fields`).
+- The ports apply unchanged on 3.3.5; no 4.x adaptation was needed.
+- Release-doc corrections carried here: `[0.39.10]` release-chain checks
+  and the `txltedxgod` credit (#710); `[0.39.2]` and `[0.39.3]` known
+  limitations marked resolved; README / `SECURITY.md` list `main` on 4.x.
+- **Open:** a cancelled or failing `_cleanup()` in `close()` keeps the live
+  state, and `kill()` keeps the callback while its request is in flight
+  (review suggestions on #724). Not on 0.39.x yet: #718 (port #733), #719
+  (port #734), #689 (`NamedTuple` in the CBOR encoder).
 
 ### What's New in 0.39.10
 
@@ -40,6 +77,9 @@ unchanged (3.3.5). `v2`: not needed, the line ended at 0.21.62.
 - **`v3` release chain:** a `chore(release): bump version to 0.39.Z` push
   to `v3` runs `v3`'s `tag-release.yml`; `publish.yml` accepts only a
   `v0.39.Z` tag on a `v3` commit; releases set `make_latest: false`.
+  `tag-release.yml` accepts only a `0.39.Z` subject and fails (no longer
+  skips green) when the tag already exists; the monitor copies validate their
+  version output and run `check-release` from `main` only (#710).
   `main`'s `publish.yml` refuses any `v0.39` tag (#702).
 - **Open:** the CBOR encoder half (#661 via #689) is on `main` only, so a
   `NamedTuple` bound as a parameter still raises `TypeError` on 0.39.x.
@@ -269,7 +309,10 @@ and #612 via #659 (`surreal_sdk/protocol/cbor.py`). Pin unchanged (3.3.5).
   is converted, the caller's `RecordId` is never modified (copy only on
   changed paths), the cycle guard stays. Dict keys are range-checked
   (`_check_key()`), never converted. The signed 64-bit question is #657.
-- **Open (review suggestions):** changes between the `since` instant and the
+- **Open (review suggestions; resolved in 0.39.11, #727: the `$auth` read
+  message, the in-flight `.cache()` read, the `iter_jsonl()` and `encode()`
+  docstrings, the read-only sign-up hint; the small-feed probe cost is
+  documented):** changes between the `since` instant and the
   datetime check's marker are not covered by the warning (on in-memory or
   SurrealKV storage they are never delivered), and a small feed
   costs more probes than the old one-request scan (#650); a `$auth` read
@@ -311,7 +354,8 @@ Resolves the three live-query items of the 0.34.8 *Known limitations*.
   notifications go to a bounded `deque` (128) and are replayed in order.
 - **`_preprocess_for_cbor()` walks a `RecordId` read-only** to warn on a
   naive `datetime` (cycle-safe, bytes unchanged).
-- **Open (review suggestions on #648):** a resubscribe that fails on a live
+- **Open (review suggestions on #648; resolved in 0.39.11, #728, the first
+  one partly: logged, not retried before the next drop):** a resubscribe that fails on a live
   session is silent until the next drop (no log); `kill()` pops the callback
   only after the RPC returns; `close()` keeps `_live_subscriptions`,
   `_live_callbacks` and `_live_id_aliases`.

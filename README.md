@@ -30,17 +30,41 @@
 
 | Branch | SurrealDB  | ORM Version | Status                                                     |
 | ------ | ---------- | ----------- | ---------------------------------------------------------- |
-| `main` | **3.3.5**  | 0.40.0 next | Active development — moves to SurrealDB 4.x with 0.40.0    |
+| `main` | **4.0.2**  | 0.40.x      | Active development (SurrealDB 4.x)                         |
 | `v3`   | **3.3.5**  | 0.39.x      | SurrealDB 3.x — bug and security fixes only                |
-| `v2`   | **2.7.0**  | 0.21.x      | Unmaintained from 0.39.0 — use [SurrealDB-ORM-lite][lite]  |
+| `v2`   | **2.7.0**  | 0.21.x      | Ended at 0.21.62 — use [SurrealDB-ORM-lite][lite]          |
 
 [lite]: https://github.com/EulogySnowfall/SurrealDB-ORM-lite
 
 **SurrealDB 3.x:** the 0.39.x series is released from the permanent `v3` branch (from 0.39.10), which receives bug and
-security fixes only, the policy `v2` had. `main` moves to **SurrealDB 4.x with 0.40.0**. The `v2` line (SurrealDB 2.x)
-is no longer maintained from 0.39.0; 0.21.62 is its last release.
+security fixes only, until SurrealDB-ORM-lite covers 3.x. `main` is on **SurrealDB 4.x from 0.40.0** (released
+2026-12-16): stay on 0.39.x while your server runs SurrealDB 3.x. The `v2` line (SurrealDB 2.x) is no longer maintained
+from 0.39.0; 0.21.62 is its last release.
 
 ---
+
+## What's New in 0.39.11
+
+**Patch release — review follow-ups ported from `main`**
+([#728](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/728),
+[#727](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/727)). No new public API, SurrealDB pin unchanged
+(3.3.5):
+
+- **Live queries (`WebSocketConnection`):** a live query that cannot be re-created after a reconnect is logged as a
+  `WARNING` on the `surreal_sdk.connection.websocket` logger (it is still retried only on the next reconnect);
+  `kill()` removes the callback even when the `kill` request fails; `close()` clears the live subscriptions.
+- **Behaviour change:** after `close()`, a new `connect()` on the same connection starts with no live subscription.
+  Code that relied on its live queries coming back must subscribe again after `connect()`.
+- **Cache:** a `.cache()` read in flight when a write drops its table no longer stores its reply (per-table
+  generations in `QueryCache`); the next read costs one extra query.
+- **Auth:** `refresh_access_token()` says `Token refresh succeeded but the session record could not be read: ...` when
+  the session read fails after the server accepted the refresh (sign in again: the refresh token was rotated), and the
+  sign-up warning gives read-only fields their own hint (a default or `server_fields`).
+- Two `main` fixes are not on 0.39.x yet: escaped table names in the model-table check
+  ([#733](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/733)) and the report of a refused large
+  `import_database()` upload ([#734](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/734)).
+
+See [CHANGELOG.md](CHANGELOG.md) for the full notes and known limitations.
 
 ## What's New in 0.39.10
 
@@ -50,8 +74,9 @@ API, SurrealDB pin unchanged (3.3.5):
 - **`raw_query(..., inline_dicts=True)` inlines a `NamedTuple` as a JSON array**
   ([#693](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/693)). It used to raise `TypeError` for a
   `NamedTuple` with required fields and to produce a different value when every field has a default. Plain tuples and
-  lists are unchanged. Binding a `NamedTuple` through the CBOR encoder (query parameters, record content) still raises
-  `TypeError` on 0.39.x ([#661](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/661), fixed on `main`).
+  lists are unchanged (contributed by `txltedxgod` in #696). Binding a `NamedTuple` through the CBOR encoder (query
+  parameters, record content) still raises `TypeError` on 0.39.x
+  ([#661](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/661), fixed on `main`).
 - **Dev-only:** the lock file resolves `tornado` 6.6.1 (GHSA-5cjw-f85j-cv6r); not a runtime dependency.
 
 See [CHANGELOG.md](CHANGELOG.md) for the full notes.
