@@ -13,6 +13,7 @@ import time
 from typing import TYPE_CHECKING, Any, ClassVar, Self
 
 from surreal_sdk.exceptions import AuthenticationError, QueryError, SurrealDBError
+from surreal_sdk.utils import _record_reference_table
 
 from .result import AuthResult
 
@@ -195,17 +196,17 @@ class AuthenticatedUserMixin:
         Tell whether a ``$auth`` record ID belongs to this model's table.
 
         A decoded ``RecordId`` (CBOR) is compared by its ``table``
-        attribute; a ``"table:id"`` string (JSON) by the part before the
-        first ``:``, with SurrealDB's identifier quoting removed.  Anything
-        else is not a record of this table.
+        attribute; a ``"table:id"`` string (JSON, or the token's ``ID``
+        claim) by its table part only, read back as SurrealQL reads it
+        (:func:`surreal_sdk.utils._record_reference_table`): a delimited or
+        escaped table compares equal to :meth:`_auth_table_name`, and any
+        ID the server writes after it is accepted, an array or an object
+        included (``users:['acme', 'a@x']``).  Anything else is not a
+        record of this table.
         """
         table: Any
         if isinstance(record_id, str):
-            if ":" not in record_id:
-                return False
-            table = record_id.split(":", 1)[0]
-            if len(table) >= 2 and (table[0], table[-1]) in (("`", "`"), ("\u27e8", "\u27e9")):
-                table = table[1:-1]
+            table = _record_reference_table(record_id)
         else:
             # RecordId (duck-typed: the SDK may be importable under two
             # module paths, each with its own class object).
@@ -976,8 +977,12 @@ class AuthenticatedUserMixin:
             token was issued for (``$auth``), fetched by its record ID.
 
         Raises:
-            SurrealDbError: If the refresh token is invalid or expired, or
-                the session record cannot be read after the refresh.
+            SurrealDbError: If the refresh token is invalid or expired
+                (``Token refresh failed: ...``), or the session record cannot
+                be read after the server accepted it (``Token refresh
+                succeeded but the session record could not be read: ...``).
+                In the second case the refresh token passed in is already
+                revoked and the new pair is lost: sign in again.
             DoesNotExist: If the session record no longer exists.
 
         Example:
@@ -1010,22 +1015,33 @@ class AuthenticatedUserMixin:
         # Via RPC: signin({ns, db, ac, refresh: "..."})
         client = await cls._create_auth_client()
         try:
-            response = await client.signin(
-                namespace=namespace,
-                database=database,
-                access=access_name,
-                refresh=refresh_token,
-            )
+            try:
+                response = await client.signin(
+                    namespace=namespace,
+                    database=database,
+                    access=access_name,
+                    refresh=refresh_token,
+                )
 
-            if not response.success or not response.token:
-                raise SurrealDbError(f"Token refresh failed: {response.raw}")
+                if not response.success or not response.token:
+                    raise SurrealDbError(f"Token refresh failed: {response.raw}")
 
-            new_token = response.token
-            new_refresh = response.refresh_token
-            # Read $auth while the ephemeral session is still open.
-            session_record = await cls._read_session_record(client)
-        except (SurrealDBError, AuthenticationError, QueryError) as e:
-            raise SurrealDbError(f"Token refresh failed: {e}") from e
+                new_token = response.token
+                new_refresh = response.refresh_token
+            except (SurrealDBError, AuthenticationError, QueryError) as e:
+                raise SurrealDbError(f"Token refresh failed: {e}") from e
+
+            # The server has rotated the refresh token from here on: the one
+            # passed in is revoked, so a failure to read $auth must not be
+            # reported as a failed refresh (a retry with it cannot succeed).
+            try:
+                # Read $auth while the ephemeral session is still open.
+                session_record = await cls._read_session_record(client)
+            except (SurrealDBError, AuthenticationError, QueryError) as e:
+                raise SurrealDbError(
+                    f"Token refresh succeeded but the session record could not be read: {e}. "
+                    "The refresh token passed in is revoked; sign in again."
+                ) from e
         finally:
             await client.close()
 
