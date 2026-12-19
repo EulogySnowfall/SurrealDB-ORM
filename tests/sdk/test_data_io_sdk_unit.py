@@ -10,6 +10,7 @@ server. Records are built on demand and tracked by weak reference, which is how
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import gc
 import io
 import json
@@ -1374,6 +1375,14 @@ FORBIDDEN = {
 }
 
 
+PREFLIGHT = b"OPTION IMPORT;\n"
+
+
+def is_import_check(request: httpx.Request) -> bool:
+    """The permission check ``import_database()`` sends before the dump (#690): a sized ``OPTION IMPORT;`` body."""
+    return request.content == PREFLIGHT and "Transfer-Encoding" not in request.headers
+
+
 def import_handler(
     requests: list[httpx.Request],
     *,
@@ -1382,13 +1391,21 @@ def import_handler(
     text: str | None = None,
     seen: list[Any] | None = None,
     conn: list[HTTPConnection] | None = None,
+    checks: list[httpx.Request] | None = None,
 ) -> Handler:
-    """An ``/import`` endpoint: reads the streamed body, answers ``status`` with ``payload`` (JSON) or ``text``."""
+    """An ``/import`` endpoint: reads the streamed body, answers ``status`` with ``payload`` (JSON) or ``text``.
+
+    The permission check is answered ``200 []`` and recorded in ``checks``, not in ``requests``.
+    """
 
     async def handler(request: httpx.Request) -> httpx.Response:
-        requests.append(request)
         if seen is not None and conn:
             seen.append(conn[0]._inflight_rpcs)
+        if is_import_check(request):
+            if checks is not None:
+                checks.append(request)
+            return httpx.Response(200, json=[])
+        requests.append(request)
         if text is not None:
             return httpx.Response(status, text=text)
         return httpx.Response(status, json=list(payload) if isinstance(payload, tuple) else payload)
@@ -1417,15 +1434,26 @@ async def test_import_posts_c9_streamed_and_returns_none_on_200_empty_list(
     http_conn: Callable[[Handler], HTTPConnection],
 ) -> None:
     requests: list[httpx.Request] = []
+    checks: list[httpx.Request] = []
     holder: list[HTTPConnection] = []
     seen: list[Any] = []
-    conn = http_conn(import_handler(requests, seen=seen, conn=holder))
+    conn = http_conn(import_handler(requests, seen=seen, conn=holder, checks=checks))
     holder.append(conn)
     conn._token = "tok"
 
     result = await conn.import_database(DUMP)  # type: ignore[func-returns-value]
 
     assert result is None
+    # #690: the permission check goes first, with the same headers and a sized body
+    (check,) = checks
+    assert check.method == "POST" and check.url.path == "/import"
+    assert check.content == PREFLIGHT
+    assert check.headers["Content-Length"] == str(len(PREFLIGHT))
+    for name in ("Surreal-NS", "Surreal-DB", "Authorization", "Accept"):
+        assert check.headers[name] == requests[0].headers[name]
+    assert "Content-Type" not in check.headers
+    # the check keeps the connection's timeout; only the upload has none
+    assert check.extensions["timeout"]["read"] is not None
     (request,) = requests
     assert request.method == "POST" and request.url.path == "/import"
     assert request.content == DUMP
@@ -1439,7 +1467,7 @@ async def test_import_posts_c9_streamed_and_returns_none_on_200_empty_list(
     assert "Content-Length" not in request.headers
     # D20: no client timeout on the transfer
     assert request.extensions["timeout"] == {"connect": None, "read": None, "write": None, "pool": None}
-    assert seen == [1]
+    assert seen == [1, 1]
     assert conn._inflight_rpcs == 0
     assert conn._released.is_set()
 
@@ -1596,10 +1624,12 @@ async def test_import_other_status_without_json_is_e12b_with_the_text(
     ids=["read", "write", "protocol"],
 )
 async def test_import_transport_error_is_e12c(http_conn: Callable[[Handler], HTTPConnection], cause: Exception) -> None:
-    def fail(request: httpx.Request) -> httpx.Response:
+    def fail_the_upload(request: httpx.Request) -> httpx.Response:
+        if is_import_check(request):
+            return httpx.Response(200, json=[])
         raise cause
 
-    conn = http_conn(fail)
+    conn = http_conn(fail_the_upload)
 
     with pytest.raises(DataImportError) as caught:
         await conn.import_database(DUMP)
@@ -1607,14 +1637,245 @@ async def test_import_transport_error_is_e12c(http_conn: Callable[[Handler], HTT
     error = caught.value
     assert str(error) == (
         f"Import failed: the connection was closed during the upload ({cause!r}); the server stops reading a body "
-        "it rejects up front: one that does not start with OPTION IMPORT;, a user without import rights, or a "
-        "missing database"
+        "it rejects up front, such as one that does not start with OPTION IMPORT;"
     )
     assert error.errors == [repr(cause)]
     assert error.code is None
     assert error.report is None
     assert error.__cause__ is cause
     assert conn._inflight_rpcs == 0
+
+
+async def test_import_check_transport_error_is_e12c_and_sends_no_dump(
+    http_conn: Callable[[Handler], HTTPConnection],
+) -> None:
+    cause = httpx.ConnectError("refused")
+    uploads: list[httpx.Request] = []
+
+    def fail_the_check(request: httpx.Request) -> httpx.Response:
+        if is_import_check(request):
+            raise cause
+        uploads.append(request)
+        return httpx.Response(200, json=[])
+
+    conn = http_conn(fail_the_check)
+
+    with pytest.raises(DataImportError) as caught:
+        await conn.import_database(DUMP)
+
+    error = caught.value
+    assert str(error) == f"Import failed: the connection failed during the permission check before the upload ({cause!r})"
+    assert error.errors == [repr(cause)]
+    assert error.code is None
+    assert error.__cause__ is cause
+    assert uploads == []
+    assert conn._inflight_rpcs == 0
+
+
+@pytest.mark.parametrize(
+    ("status", "answer", "detail"),
+    [
+        (403, {"json": FORBIDDEN}, FORBIDDEN["information"]),
+        (401, {"text": "There was a problem with authentication"}, "There was a problem with authentication"),
+    ],
+    ids=["no-import-rights", "rejected-token"],
+)
+async def test_import_refused_check_raises_its_status_and_sends_no_dump(
+    http_conn: Callable[[Handler], HTTPConnection],
+    tmp_path: Path,
+    thread_spy: list[str],
+    status: int,
+    answer: dict[str, Any],
+    detail: str,
+) -> None:
+    """#690: the server refuses these on the headers alone; the check gets the answer, the dump is never sent."""
+    uploads: list[httpx.Request] = []
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        if is_import_check(request):
+            return httpx.Response(status, **answer)
+        uploads.append(request)
+        return httpx.Response(200, json=[])
+
+    conn = http_conn(refuse)
+    path = tmp_path / "db.surql"
+    path.write_bytes(DUMP)
+
+    with pytest.raises(DataImportError) as caught:
+        await conn.import_database(path)
+
+    assert str(caught.value) == f"Import failed: HTTP {status} - {detail}"
+    assert caught.value.errors == [detail]
+    assert caught.value.code == status
+    assert uploads == []
+    assert thread_spy == ["open", "close"]  # opened before the check, never read, closed
+    assert conn._inflight_rpcs == 0
+
+
+class FailingStream(io.BytesIO):
+    """A binary stream whose second ``read()`` fails, like a file on a disk that goes away."""
+
+    def __init__(self) -> None:
+        super().__init__(DUMP)
+        self.reads = 0
+
+    def read(self, size: int | None = -1, /) -> bytes:
+        self.reads += 1
+        if self.reads > 1:
+            raise OSError("disk gone")
+        return super().read(size)
+
+
+async def _failing_chunks() -> AsyncIterator[bytes]:
+    yield PREFLIGHT
+    raise RuntimeError("source failed")
+
+
+@pytest.mark.parametrize("kind", ["async_iter", "stream"])
+async def test_import_source_error_is_raised_as_is(http_conn: Callable[[Handler], HTTPConnection], kind: str) -> None:
+    conn = http_conn(import_handler([]))
+    source: AsyncIterator[bytes] | FailingStream = _failing_chunks() if kind == "async_iter" else FailingStream()
+    expected = (RuntimeError, "source failed") if kind == "async_iter" else (OSError, "disk gone")
+
+    with pytest.raises(expected[0], match=expected[1]):
+        await conn.import_database(source)
+
+    assert conn._inflight_rpcs == 0
+
+
+# Over a real socket (#690). Like SurrealDB, the fake server reads a sized body (the permission check) in
+# full before answering it, and answers an upload it refuses without reading the chunked body.
+
+CHECK_OK = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n[]"
+
+
+def _http_403() -> bytes:
+    body = json.dumps(FORBIDDEN).encode()
+    head = (
+        f"HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n"
+    )
+    return head.encode() + body
+
+
+class FakeImportServer:
+    """A raw HTTP/1.1 ``/import`` endpoint: ``check`` answers the permission check (``None``: close unanswered).
+
+    An upload (chunked) is answered ``upload`` as soon as its headers arrive, without reading its body, then the
+    connection is closed; with ``upload=None`` the body is read until the client stops, and never answered.
+    """
+
+    def __init__(self, check: bytes | None, upload: bytes | None = None) -> None:
+        self.check = check
+        self.upload = upload
+        self.seen: list[bytes] = []
+        self.server: asyncio.Server | None = None
+
+    async def __aenter__(self) -> str:
+        self.server = await asyncio.start_server(self._handle, "127.0.0.1", 0)
+        return f"http://127.0.0.1:{self.server.sockets[0].getsockname()[1]}"
+
+    async def __aexit__(self, *exc: object) -> None:
+        assert self.server is not None
+        self.server.close()
+        await self.server.wait_closed()
+
+    async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            while True:
+                head = (await reader.readuntil(b"\r\n\r\n")).lower()
+                if b"transfer-encoding: chunked" in head:
+                    self.seen.append(b"<upload>")
+                    if self.upload is not None:
+                        writer.write(self.upload)
+                        await writer.drain()
+                        return
+                    while await reader.read(64 * 1024):
+                        pass
+                    return
+                length = int(head.split(b"content-length:", 1)[1].split(b"\r\n", 1)[0])
+                self.seen.append(await reader.readexactly(length))
+                if self.check is None:
+                    return
+                writer.write(self.check)
+                await writer.drain()
+                if b"connection: close" in self.check.lower():
+                    return
+        except (asyncio.IncompleteReadError, ConnectionError):
+            pass
+        finally:
+            writer.close()
+            with contextlib.suppress(ConnectionError):
+                await writer.wait_closed()
+
+
+async def _delayed_chunks() -> AsyncIterator[bytes]:
+    yield DUMP[:16]
+    await asyncio.sleep(0.05)
+    yield DUMP[16:]
+
+
+@pytest.mark.parametrize("source_kind", ["bytes", "path", "stream", "async_iter"])
+async def test_import_early_403_preserved_over_real_http(tmp_path: Path, source_kind: str) -> None:
+    if source_kind == "bytes":
+        source: bytes | Path | io.BytesIO | AsyncIterator[bytes] = DUMP
+    elif source_kind == "path":
+        dump_file = tmp_path / "dump.surql"
+        dump_file.write_bytes(DUMP)
+        source = dump_file
+    elif source_kind == "stream":
+        source = io.BytesIO(DUMP)
+    else:
+        source = _delayed_chunks()
+
+    fake = FakeImportServer(check=_http_403(), upload=_http_403())
+    async with fake as url:
+        conn = HTTPConnection(url, namespace="test", database="test")
+        await conn.connect()
+        try:
+            with pytest.raises(DataImportError) as caught:
+                await asyncio.wait_for(conn.import_database(source), timeout=10)
+        finally:
+            await conn.close()
+
+    error = caught.value
+    assert error.code == 403
+    assert FORBIDDEN["information"] in str(error)
+    assert conn._inflight_rpcs == 0
+    assert fake.seen == [PREFLIGHT]  # the dump was never sent
+
+
+async def test_import_connection_drop_over_real_http_reports_transport_error() -> None:
+    fake = FakeImportServer(check=None)
+    async with fake as url:
+        conn = HTTPConnection(url, namespace="test", database="test")
+        await conn.connect()
+        try:
+            with pytest.raises(DataImportError) as caught:
+                await asyncio.wait_for(conn.import_database(_delayed_chunks()), timeout=10)
+        finally:
+            await conn.close()
+
+    error = caught.value
+    assert error.code is None
+    assert isinstance(error.__cause__, httpx.TransportError)
+    assert conn._inflight_rpcs == 0
+    assert fake.seen == [PREFLIGHT]
+
+
+async def test_import_source_error_over_real_http_is_raised_not_hung() -> None:
+    """The server keeps waiting for the rest of the body: the source's error must end the call at once."""
+    fake = FakeImportServer(check=CHECK_OK)
+    async with fake as url:
+        conn = HTTPConnection(url, namespace="test", database="test")
+        await conn.connect()
+        try:
+            with pytest.raises(RuntimeError, match="source failed"):
+                await asyncio.wait_for(conn.import_database(_failing_chunks()), timeout=10)
+        finally:
+            await conn.close()
+
+    assert conn._inflight_rpcs == 0
+    assert fake.seen[0] == PREFLIGHT
 
 
 async def test_import_transport_error_closes_the_opened_file(
