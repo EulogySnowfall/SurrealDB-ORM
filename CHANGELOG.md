@@ -6,6 +6,107 @@ and adheres to [SemVer](https://semver.org/) versioning.
 
 ---
 
+## [0.39.11] - 2026-12-19
+
+**Patch release — review follow-ups ported from `main`.** Two fixes on the
+`v3` line: #728 via #731 (port of #724; `surreal_sdk/connection/websocket.py`,
+`docs/sdk.md`) and #727 via #732 (port of #723; `surreal_orm/cache.py`,
+`query_set.py`, `auth/mixins.py`, `auth/access.py`, docstrings in
+`surreal_sdk/protocol/cbor.py`, `docs/orm.md`, `docs/sdk.md`). No public API
+is added and no DDL changes. The SurrealDB pin is unchanged (tested against
+3.3.5, supported range 3.2.x – 3.3.x).
+
+### Fixed
+
+- **A live query that cannot be re-created after a reconnect is logged.**
+  `WebSocketConnection._resubscribe_all()` logs one `WARNING` on the
+  `surreal_sdk.connection.websocket` logger for each live query whose
+  re-creation fails, naming the table and the error. A subscription stopped
+  while its re-creation was in flight is logged at `DEBUG` only. There is
+  still no timed retry: the next reconnect retries it. Before, the failure
+  left no trace (#728, port of #724).
+- **`WebSocketConnection.kill()` removes the callback even when the `kill`
+  request fails** (socket lost, timeout). The error still reaches the caller,
+  and `live_queries` no longer lists the id. Before, a failed request left
+  the callback registered, so a surviving server-side query kept feeding it
+  (#728).
+- **`WebSocketConnection.close()` clears the live subscriptions**, the
+  callbacks, the live-id aliases and the held notifications. A failed
+  `connect()` and a reconnect loop that gives up keep them. Before,
+  `close()` then `connect()` on the same object, followed by a socket drop,
+  re-created every query registered before `close()` and fed the old
+  callbacks (#728).
+- **A `.cache()` read in flight when a write drops its table no longer
+  stores its reply**, which may predate the write. `QueryCache` keeps a
+  generation per table; every drop (`invalidate()`, the write handlers, the
+  commit callback) and `clear()` moves it. `QuerySet.exec()` captures it
+  before sending, and `set(generations=...)` stores nothing when it has
+  moved; the read still returns its reply. `set()` without `generations=`
+  behaves as before (#727, port of #723).
+- **`refresh_access_token()` raises `Token refresh succeeded but the session
+  record could not be read: ...`** when `RETURN $auth` fails after the server
+  accepted the refresh, with a hint to sign in again, because the refresh
+  token passed in has already been rotated. A refresh the server refuses
+  still raises `Token refresh failed: ...` (#727).
+- **The sign-up warning names required read-only fields in a sentence of
+  their own**, whose hint is a default or `server_fields`: `signup_fields`
+  refuses a read-only field (#727).
+
+### Changed
+
+- **Behaviour change:** after `close()`, a new `connect()` on the same
+  `WebSocketConnection` starts with no live subscription, and
+  `LiveSelectStream` / `LiveQuery` objects bound to the closed connection
+  receive nothing more (their `stop()` / `unsubscribe()` stay harmless). A
+  failed re-creation after a reconnect now emits a `WARNING` log record.
+- **Behaviour change:** a cached read that races a write is not stored, so
+  the next read costs one extra query. Two messages are reworded: the
+  refresh session-read error and the read-only sign-up hint.
+
+### Migration note
+
+- Code that reuses one `WebSocketConnection` through `close()` then
+  `connect()` and relied on its live queries coming back must subscribe
+  again after `connect()` (`live()`, `LiveSelectStream.start()`,
+  `LiveQuery.subscribe()`).
+
+### Documentation
+
+- The `iter_jsonl()` / `export_jsonl()` docstring no longer lists the `_x_`
+  variable case (`.variables()` refuses any name starting with `_` first);
+  the `encode()` docstring says a `date` dict key keeps cbor2's date tag;
+  `docs/sdk.md` gives the probe cost of finding "now" on a small change feed
+  and describes the live-query changes above; `docs/orm.md` describes the
+  in-flight cached read (#727, #728).
+- The three live-query known limitations of `[0.39.2]` and the `[0.39.3]`
+  known limitations closed by #727 are marked resolved below.
+- `[0.39.10]` corrected (#710): the `v3` release-chain checks
+  (`tag-release.yml` accepts only a `0.39.Z` subject and fails when the tag
+  already exists; the monitor copies validate their version output) and the
+  credit for the `NamedTuple` fix contributed by `txltedxgod` in #696.
+- The README branch table and `SECURITY.md` list `main` on SurrealDB 4.x
+  (0.40.x, released 2026-12-16) beside `v3` (0.39.x).
+
+### Known limitations
+
+- `close()` clears the live state only once its socket cleanup returns: a
+  `close()` cancelled during that cleanup (for example under
+  `asyncio.wait_for()`), or one whose cleanup raises, keeps the
+  subscriptions (review suggestion on #724, same code on `v3`).
+- `kill()` keeps the callback registered while the `kill` request is in
+  flight, so a notification arriving before the reply or the timeout still
+  reaches it; the docstring's "no notification reaches the callback" holds
+  once `kill()` returns or raises (review suggestion on #724).
+- Two `main` fixes are not on 0.39.x yet: escaped table names in the
+  model-table check of `validate_token_local()` / `_is_own_record()` (#680
+  via #718, port tracked in #733) and the server's refusal of a large
+  `import_database()` upload, still reported as a closed connection (#690
+  via #719, port tracked in #734). Binding a
+  `NamedTuple` through the CBOR encoder still raises `TypeError` on 0.39.x
+  (#661 via #689 is on `main` only).
+
+---
+
 ## [0.39.10] - 2026-11-30
 
 **Patch release — first release from the `v3` branch.** The 0.39.x series
@@ -26,7 +127,8 @@ The SurrealDB pin is unchanged (tested against 3.3.5, supported range
   `TypeError`, and when every field has a default it silently produced a
   different value. A `NamedTuple` is now converted to a plain `tuple` with
   its items converted, top level or nested; plain tuples, lists and other
-  `tuple` subclasses are unchanged (#693, port of #696).
+  `tuple` subclasses are unchanged (#693, port of #696, contributed by
+  `txltedxgod` in #696).
 
 ### Security
 
@@ -41,8 +143,10 @@ The SurrealDB pin is unchanged (tested against 3.3.5, supported range
 - The `v3` branch tags (`tag-release.yml`, pushes to `v3`), publishes
   (`publish.yml`, `v0.39.*` tags on `v3` commits only; any other tag is
   refused) and runs CI (`ci.yml`, pushes to `v3`) through its own workflows.
-  Its GitHub releases never claim "Latest". `v3`'s copies of the SurrealDB
-  monitors drop the unused `release-notes` output (#579 via #695).
+  Its GitHub releases never claim "Latest". `tag-release.yml` accepts only a
+  `0.39.Z` subject and fails when the tag already exists; the monitor copies
+  validate the version output before acting on it. `v3`'s copies of the
+  SurrealDB monitors drop the unused `release-notes` output (#579 via #695).
 
 ### Documentation
 
@@ -657,23 +761,30 @@ The SurrealDB pin is unchanged (tested against 3.3.5, supported range
   scan, which needed one request below 1000 entries: about 10 probes for a
   few entries written over a second, about 40 for twenty entries over a
   minute. Each probe is one sequential request (review suggestion on #650).
-- `refresh_access_token()`: if reading `$auth` fails after the server has
+  Documented in `docs/sdk.md` from 0.39.11 (#727).
+- ~~`refresh_access_token()`: if reading `$auth` fails after the server has
   accepted the refresh, the error still reads `Token refresh failed: ...`,
   although the refresh token passed in has already been rotated and the new
   pair is dropped. Sign in again rather than retrying with the same refresh
-  token (review suggestion on #655).
+  token (review suggestion on #655).~~ Resolved in 0.39.11 (#727): that
+  failure raises `Token refresh succeeded but the session record could not be
+  read: ...`.
 - The cache: a `.cache()` read whose query was sent before a write and whose
   reply arrives after the entries were dropped still stores its result, which
   is then served until the TTL runs out (transactional or not). An HTTP commit
   cancelled after the server applied the batch skips the drop at commit
-  (review suggestion on #656).
-- The `iter_jsonl()` / `export_jsonl()` docstring still lists a
+  (review suggestion on #656). The in-flight read is resolved in 0.39.11
+  (#727, per-table generations); the cancelled HTTP commit remains.
+- ~~The `iter_jsonl()` / `export_jsonl()` docstring still lists a
   `.variables()` name starting with `_x_` under `ValueError`; `.variables()`
-  now refuses any name starting with `_` first (review suggestion on #653).
-- The sign-up warning suggests `signup_fields` for every field it names, but a
+  now refuses any name starting with `_` first (review suggestion on #653).~~
+  Resolved in 0.39.11 (#727).
+- ~~The sign-up warning suggests `signup_fields` for every field it names, but a
   read-only field (`Field(frozen=True)` or `readonly`) cannot be a sign-up
   field: `signup_fields` refuses it with `ValueError`. Give such a field a
-  default or list it in `server_fields` (review suggestion on #658).
+  default or list it in `server_fields` (review suggestion on #658).~~
+  Resolved in 0.39.11 (#727): read-only fields get their own sentence and
+  hint.
 - `examples/15_surrealdb3_features.ipynb` defines a USER model with a required
   `name` and no `signup_fields`, so its `define_access()` cell now emits the
   warning (#660).
@@ -681,7 +792,9 @@ The SurrealDB pin is unchanged (tested against 3.3.5, supported range
   only checked, never converted); the `encode()` docstring does not say so
   yet (review suggestion on #659). Encoding a `NamedTuple` value fails locally
   with `TypeError`, as a plain value before this release and now also inside a
-  record id when something in it is converted (#661).
+  record id when something in it is converted (#661). The docstring half is
+  resolved in 0.39.11 (#727); the `NamedTuple` half is fixed on `main` only
+  (#689).
 - Two of the 0.38.5 known limitations are resolved: the `date` inside a
   `RecordId` key and the 64-bit range check skipping `RecordId` keys and dict
   keys. The third, the signed 64-bit wrap on SurrealDB 3.x, remains (#657).
@@ -805,13 +918,16 @@ SurrealDB pin is unchanged (tested against 3.3.5, supported range 3.2.x –
   registered under its previous id until the next socket drop, which may
   never come. Nothing reports it meanwhile: `conn.live_queries` does not list
   it, `stream.live_id` keeps the previous id and `on_reconnect` is not called.
-- `WebSocketConnection.kill()` removes the callback only after the `kill`
+  Partly resolved in 0.39.11 (#728): each such failure is logged as a
+  `WARNING`; it is still retried only on the next reconnect.
+- ~~`WebSocketConnection.kill()` removes the callback only after the `kill`
   request returns. If that request fails or times out while the server-side
   query survives, the callback keeps receiving notifications and
-  `conn.live_queries` keeps listing the id (this predates 0.39.2).
-- `close()` keeps the registered live subscriptions. Reusing the same
+  `conn.live_queries` keeps listing the id (this predates 0.39.2).~~
+  Resolved in 0.39.11 (#728).
+- ~~`close()` keeps the registered live subscriptions. Reusing the same
   connection object after `close()` and `connect()` re-creates the
-  pre-close queries on the next reconnect.
+  pre-close queries on the next reconnect.~~ Resolved in 0.39.11 (#728).
 
 ### Documentation
 
