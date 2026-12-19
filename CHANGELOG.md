@@ -6,6 +6,95 @@ and adheres to [SemVer](https://semver.org/) versioning.
 
 ---
 
+## [0.39.12] - 2026-12-19
+
+**Patch release — two `main` fixes ported to the `v3` line.** #734 via
+#737 (port of #719; `surreal_sdk/connection/http.py`, `docs/sdk.md`) and
+#733 via #738 (port of #718; `surreal_sdk/utils.py`,
+`surreal_orm/auth/mixins.py`).
+Both fixes were contributed by `txltedxgod` on `main` (#719, #718). No public
+API is added and no DDL changes. The SurrealDB pin is unchanged (tested
+against 3.3.5, supported range 3.2.x – 3.3.x).
+
+### Fixed
+
+- **`HTTPConnection.import_database()` reports the server's refusal of a
+  large dump.** SurrealDB refuses a `POST /import` it cannot accept on its
+  headers alone (a user without import rights, a rejected token) without
+  reading the body, and drops the connection. `httpx` sends the whole body
+  before it reads the response, so with a dump larger than the socket
+  buffers the client hit the reset and raised `DataImportError` with
+  `code=None`. `import_database()` (and so
+  `SurrealDBConnectionManager.restore_database()` and the CLI `restore`)
+  now checks the rights first with a `POST /import` whose body is only
+  `OPTION IMPORT;`, which runs nothing, and raises `DataImportError` with
+  the server's status (`403`, `401`) and message; the dump is not sent.
+  Measured on SurrealDB 3.2.6 and 3.3.5: `200 []` for root and a database
+  `OWNER`, `403` for a database `EDITOR`, `401` for a rejected token, and no
+  side effect (no database is created for a missing one) (#734, port of
+  #719, #690).
+- **`validate_token_local()`, `validate_token()` and `authenticate_token()`
+  recognise the model's own records when its table name needs escaping**
+  (a backtick- or angle-bracket-delimited table holding `:` or an escaped
+  backtick). `_is_own_record()` split a `table:id` string at the first `:`
+  and stripped a pair of delimiters without unescaping inside them, so
+  `` `staff:1`:a `` was read as table `` `staff `` and `validate_token_local()`
+  returned `None` for the model's own tokens; `validate_token()` and
+  `authenticate_token()` refused them under `protocol="json"`. It now reads
+  only the table part, the way SurrealQL reads it, through the private SDK
+  helper `surreal_sdk.utils._record_reference_table()`. Another table, a
+  table that only starts with the model's name and a bare table string are
+  still refused; own-table array and object IDs (`users:['acme', 'a@x']`)
+  are still accepted (#733, port of #718, #680).
+
+### Changed
+
+- **Behaviour change:** `import_database()` sends two requests: the check
+  (under the connection's timeout), then the dump (no client timeout, as
+  before). The `code=None` message for a connection closed during the upload
+  changed, and a failed check has its own message.
+- **Behaviour change:** the shared record-reference parser
+  (`_parse_record_reference()`, used by both connections' `_to_thing()` and
+  by `HTTPTransaction`) ends a delimited table at its closing delimiter:
+  `` `a:b`:x `` is table `a:b`, ID `x`. `` `a\`:x `` is now refused as
+  malformed (it used to be table `` a\ ``), and a bare delimited table
+  holding `:` is a bare table, so `_to_thing()` refuses it as not a
+  `table:id` reference instead of as a malformed delimited table (new error
+  text).
+
+### Migration note
+
+- Code catching `DataImportError` with `code is None` for a refused large
+  import should check `code in (401, 403)`.
+
+### Documentation
+
+- `docs/sdk.md` describes the two import requests and what the check cannot
+  cover (#737).
+- `[0.39.11]`: the intro now says `QueryCache.set()` gains an optional
+  `generations=` keyword, used internally by `QuerySet.exec()` (item 5 of
+  #736); its known limitation listing the two `main` fixes not yet on 0.39.x
+  is marked resolved for #733 and #734.
+- `[0.39.8]`: the known limitation on escaped table names in the table check
+  is marked resolved in 0.39.12.
+
+### Known limitations
+
+- A user's rights revoked, or a token running out, between the check and
+  the upload, or a large body the server refuses after reading its start,
+  can still surface as `DataImportError` with `code=None` (documented in
+  `docs/sdk.md`).
+- Under `protocol="json"`, the change-feed reader still counts each change of
+  a table whose name is escaped as its own unit (`_record_table()` returns
+  `None` for a delimited table, the `[0.39.5]` open item); it could read the
+  table through `_record_reference_table()` now (review suggestion on #738).
+- Binding a `NamedTuple` through the CBOR encoder still raises `TypeError` on
+  0.39.x (#661 via #689 is on `main` only).
+- The `[0.39.11]` known limitations on `close()` and `kill()` are still open
+  (#736).
+
+---
+
 ## [0.39.11] - 2026-12-19
 
 **Patch release — review follow-ups ported from `main`.** Two fixes on the
@@ -13,8 +102,9 @@ and adheres to [SemVer](https://semver.org/) versioning.
 `docs/sdk.md`) and #727 via #732 (port of #723; `surreal_orm/cache.py`,
 `query_set.py`, `auth/mixins.py`, `auth/access.py`, docstrings in
 `surreal_sdk/protocol/cbor.py`, `docs/orm.md`, `docs/sdk.md`). No public API
-is added and no DDL changes. The SurrealDB pin is unchanged (tested against
-3.3.5, supported range 3.2.x – 3.3.x).
+is added (`QueryCache.set()` gains an optional `generations=` keyword, used
+internally by `QuerySet.exec()`) and no DDL changes. The SurrealDB pin is
+unchanged (tested against 3.3.5, supported range 3.2.x – 3.3.x).
 
 ### Fixed
 
@@ -101,7 +191,7 @@ is added and no DDL changes. The SurrealDB pin is unchanged (tested against
   model-table check of `validate_token_local()` / `_is_own_record()` (#680
   via #718, port tracked in #733) and the server's refusal of a large
   `import_database()` upload, still reported as a closed connection (#690
-  via #719, port tracked in #734). Binding a
+  via #719, port tracked in #734). Both resolved in 0.39.12. Binding a
   `NamedTuple` through the CBOR encoder still raises `TypeError` on 0.39.x
   (#661 via #689 is on `main` only).
 
@@ -392,7 +482,7 @@ supported range 3.2.x – 3.3.x).
   gets `None` from `validate_token_local()` for its own tokens; before this
   release the method returned the id. `validate_token()` reads such a
   record id the same way when the protocol is JSON (review suggestion on
-  #676).
+  #676). Resolved in 0.39.12 (#733).
 
 ---
 

@@ -43,12 +43,32 @@ from 0.39.0; 0.21.62 is its last release.
 
 ---
 
+## What's New in 0.39.12
+
+**Patch release — two `main` fixes ported to the `v3` line**
+([#734](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/734),
+[#733](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/733)), both contributed by `txltedxgod` on `main`. No new
+public API, SurrealDB pin unchanged (3.3.5):
+
+- **`import_database()` reports the server's refusal of a large dump.** A user without import rights or a rejected
+  token used to get `DataImportError` with `code=None` (the server drops the connection before reading the body). The
+  method (and `restore_database()`, the CLI `restore`) now checks the rights first with a `POST /import` whose body is
+  only `OPTION IMPORT;`, which runs nothing, and raises the server's `403` / `401` and message; the dump is not sent.
+- **Behaviour change:** one extra `/import` request per restore. Code catching `DataImportError` with `code is None`
+  for a refused large import should check `code in (401, 403)`.
+- **Auth:** `validate_token_local()`, `validate_token()` and `authenticate_token()` recognise the model's own records
+  when its table name needs escaping (a delimited table holding `:` or an escaped backtick); the 0.39.8 known
+  limitation is resolved. The shared record-reference parser ends a delimited table at its closing delimiter
+  (`` `a:b`:x `` is table `a:b`), so a few malformed references get a different error.
+
+See [CHANGELOG.md](CHANGELOG.md) for the full notes and known limitations.
+
 ## What's New in 0.39.11
 
 **Patch release — review follow-ups ported from `main`**
 ([#728](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/728),
-[#727](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/727)). No new public API, SurrealDB pin unchanged
-(3.3.5):
+[#727](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/727)). No new public API (`QueryCache.set()` gains an
+optional `generations=` keyword, used internally by `QuerySet.exec()`), SurrealDB pin unchanged (3.3.5):
 
 - **Live queries (`WebSocketConnection`):** a live query that cannot be re-created after a reconnect is logged as a
   `WARNING` on the `surreal_sdk.connection.websocket` logger (it is still retried only on the next reconnect);
@@ -62,7 +82,8 @@ from 0.39.0; 0.21.62 is its last release.
   sign-up warning gives read-only fields their own hint (a default or `server_fields`).
 - Two `main` fixes are not on 0.39.x yet: escaped table names in the model-table check
   ([#733](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/733)) and the report of a refused large
-  `import_database()` upload ([#734](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/734)).
+  `import_database()` upload ([#734](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/734)); both ported in
+  0.39.12.
 
 See [CHANGELOG.md](CHANGELOG.md) for the full notes and known limitations.
 
