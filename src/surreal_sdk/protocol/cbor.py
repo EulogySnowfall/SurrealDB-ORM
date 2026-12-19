@@ -533,11 +533,13 @@ def encode(data: Any) -> bytes:
     Pre-processes the data to convert Python ``None`` values to SurrealDB's
     ``NONE`` (CBORTag 6) instead of CBOR null (which maps to SurrealDB ``NULL``).
 
-    Every ``datetime`` and ``date`` is sent as tag 12 and every ``Duration``
-    as tag 14, both ``[seconds, nanoseconds]``, at any depth, record ids
-    included. A naive ``datetime`` is read as UTC and a ``RuntimeWarning``
-    says so: SurrealDB only stores UTC instants, reads a date-only literal as
-    midnight UTC and refuses a date-time with no offset. Attach a ``tzinfo``
+    Every ``datetime``, and every ``date`` (dict keys excepted), is sent as
+    tag 12 and every ``Duration`` as tag 14, both ``[seconds, nanoseconds]``,
+    at any depth, record ids included; a ``date`` used as a dict key keeps
+    cbor2's own date tag (dict keys are checked, never converted). A naive
+    ``datetime`` is read as UTC and a ``RuntimeWarning`` says so: SurrealDB
+    only stores UTC instants, reads a date-only literal as midnight UTC and
+    refuses a date-time with no offset. Attach a ``tzinfo``
     (``datetime.now(UTC)``) to send a different instant.
 
     Raises:
