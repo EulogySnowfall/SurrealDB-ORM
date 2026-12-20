@@ -17,6 +17,10 @@ from surreal_sdk.utils import _record_reference_table
 
 from .result import AuthResult
 
+# Both session-read failures after an accepted refresh token end with this: the
+# new pair is lost, and the token passed in may have been rotated away (#736).
+_REFRESH_LOST_HINT = "The refresh token passed in may already be revoked; sign in again."
+
 if TYPE_CHECKING:
     from surreal_sdk import HTTPConnection
 
@@ -980,9 +984,10 @@ class AuthenticatedUserMixin:
             SurrealDbError: If the refresh token is invalid or expired
                 (``Token refresh failed: ...``), or the session record cannot
                 be read after the server accepted it (``Token refresh
-                succeeded but the session record could not be read: ...``).
-                In the second case the refresh token passed in is already
-                revoked and the new pair is lost: sign in again.
+                succeeded but the session record could not be read: ...`` or
+                ``... ($auth is empty)``).  In the second case the new pair is
+                lost and the refresh token passed in may already be revoked
+                (rotation): sign in again.
             DoesNotExist: If the session record no longer exists.
 
         Example:
@@ -1031,22 +1036,24 @@ class AuthenticatedUserMixin:
             except (SurrealDBError, AuthenticationError, QueryError) as e:
                 raise SurrealDbError(f"Token refresh failed: {e}") from e
 
-            # The server has rotated the refresh token from here on: the one
-            # passed in is revoked, so a failure to read $auth must not be
-            # reported as a failed refresh (a retry with it cannot succeed).
+            # The server has accepted the refresh token from here on and may
+            # have rotated it (the one passed in revoked), so a failure to read
+            # $auth must not be reported as a failed refresh: a retry with it
+            # may not succeed. Both failures below give the same hint.
             try:
                 # Read $auth while the ephemeral session is still open.
                 session_record = await cls._read_session_record(client)
             except (SurrealDBError, AuthenticationError, QueryError) as e:
                 raise SurrealDbError(
-                    f"Token refresh succeeded but the session record could not be read: {e}. "
-                    "The refresh token passed in is revoked; sign in again."
+                    f"Token refresh succeeded but the session record could not be read: {e}. {_REFRESH_LOST_HINT}"
                 ) from e
         finally:
             await client.close()
 
         if session_record is None:
-            raise SurrealDbError("Token refresh succeeded but the session record could not be read ($auth is empty).")
+            raise SurrealDbError(
+                f"Token refresh succeeded but the session record could not be read ($auth is empty). {_REFRESH_LOST_HINT}"
+            )
 
         # Fetch the record the new token was issued for, via the root
         # singleton, bound as the decoded record ID (see _read_session_record).
