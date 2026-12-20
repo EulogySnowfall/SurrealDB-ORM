@@ -33,6 +33,12 @@ sending its query, and ``set()`` refuses an entry whose generation moved in
 between.  The read still returns the reply it got; the next read queries the
 database.
 
+A ``.cache()`` read with ``prefetch_related()`` also depends on the edge tables
+it prefetched from and on the tables of the records those edges point to: its
+entry is indexed under each of them (a write to any drops it) and is not
+stored if one of them was dropped while the read was in flight.  A prefetched
+record whose table cannot be told is never cached.
+
 A write the server rejects (the method raises) may leave the entries in place;
 a write that succeeds always drops them.  Anything else that writes behind the
 ORM's back — ``raw_query()``, ``call_function()``, a ``DEFINE EVENT``, another
@@ -91,7 +97,7 @@ class _CacheEntry:
     """A single cached query result with expiration timestamp."""
 
     data: Any
-    table: str
+    tables: tuple[str, ...]
     expires_at: float
     location: _Location = _NO_LOCATION
 
@@ -231,8 +237,11 @@ class QueryCache:
                 ``_capture_generations()`` before the query was sent.  When
                 any of them has moved since (a write or ``invalidate()``
                 dropped that table while the query was in flight), nothing is
-                stored: the result may predate the write.  Omitted, the result
-                is stored unconditionally.
+                stored: the result may predate the write.  The entry is also
+                indexed under each of these tables, so a later drop of any of
+                them removes it (a read that prefetched related records
+                passes the tables it read them from).  Omitted, the result is
+                stored unconditionally, indexed under *table* only.
         """
         # The invalidation handlers must be in place before anything is cached,
         # whether or not configure() was ever called.
@@ -251,13 +260,15 @@ class QueryCache:
 
         location = _location_of(connection)
         expires_at = time.monotonic() + (ttl if ttl is not None else cls._default_ttl)
+        tables = tuple(dict.fromkeys([table, *(generations or ())]))
         cls._cache[key] = _CacheEntry(
             data=copy.deepcopy(data),
-            table=table,
+            tables=tables,
             expires_at=expires_at,
             location=location,
         )
-        cls._table_keys.setdefault((location, table), set()).add(key)
+        for indexed in tables:
+            cls._table_keys.setdefault((location, indexed), set()).add(key)
 
     @classmethod
     def invalidate(cls, model: Any) -> int:
@@ -333,6 +344,16 @@ class QueryCache:
         return {table: max(cls._table_generations.get(table, 0), cls._cleared_at) for table in tables}
 
     @classmethod
+    def _dropped_since(cls, clock: int, *tables: str) -> bool:
+        """Whether one of *tables* was dropped after ``_generation_clock`` read *clock*.
+
+        For a read that learns some of the tables it depends on from its reply
+        (the records a prefetch points to): it reads the clock before sending
+        its query, then checks those tables here before ``set()``.
+        """
+        return any(generation > clock for generation in cls._capture_generations(*tables).values())
+
+    @classmethod
     def _invalidate_table(cls, table: str) -> int:
         """Remove every cached entry of *table*, on every connection.
 
@@ -376,19 +397,21 @@ class QueryCache:
     def _drop_bucket(cls, bucket: tuple[_Location, str]) -> int:
         keys = cls._table_keys.pop(bucket, set())
         for key in keys:
-            cls._cache.pop(key, None)
+            # Also unindexes the key from the other tables it was stored under.
+            cls._remove_key(key)
         return len(keys)
 
     @classmethod
     def _remove_key(cls, key: str) -> None:
         entry = cls._cache.pop(key, None)
         if entry is not None:
-            bucket = (entry.location, entry.table)
-            table_keys = cls._table_keys.get(bucket)
-            if table_keys is not None:
-                table_keys.discard(key)
-                if not table_keys:
-                    cls._table_keys.pop(bucket, None)
+            for table in entry.tables:
+                bucket = (entry.location, table)
+                table_keys = cls._table_keys.get(bucket)
+                if table_keys is not None:
+                    table_keys.discard(key)
+                    if not table_keys:
+                        cls._table_keys.pop(bucket, None)
 
     @classmethod
     def _evict_oldest(cls) -> None:

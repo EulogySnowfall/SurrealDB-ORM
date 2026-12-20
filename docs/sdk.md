@@ -802,18 +802,20 @@ The subscription survives a reconnect: once the session is restored, the
 connection re-creates the live query and `handle_change` keeps receiving its
 notifications, now under a new id (`conn.live_queries` lists the current ids).
 `conn.kill()` accepts the id `live()` returned or the current one, and a killed
-query is never re-created. If the `kill` request itself fails (the socket
-dropped, a timeout), the error reaches the caller but the callback is removed
-anyway: `conn.live_queries` no longer lists the id. `LiveQuery.subscribe()`
-behaves the same way; its `live_id` follows the re-created query, and
-`unsubscribe()` ends it.
+query is never re-created. The callback is removed before the `kill` request
+is sent, so a notification that arrives while it is in flight is not
+delivered. If the request itself fails (the socket dropped, a timeout), the
+error reaches the caller; `conn.live_queries` no longer lists the id either
+way. `LiveQuery.subscribe()` behaves the same way; its `live_id` follows the
+re-created query, and `unsubscribe()` ends it.
 
 `conn.close()` drops every live subscription of the connection. A later
 `conn.connect()` starts with none, and a reconnect after it re-creates nothing
 registered before `close()`: subscribe again on the new session. A
 `LiveSelectStream` or `LiveQuery` bound to the closed connection receives
-nothing more; its `stop()` / `unsubscribe()` does no harm. A failed `connect()`
-and a reconnect that gives up keep the subscriptions.
+nothing more; its `stop()` / `unsubscribe()` does no harm. A `close()` that is
+cancelled or whose cleanup raises drops them too. A failed `connect()` and a
+reconnect that gives up keep the subscriptions.
 
 ### Live Select Stream (v0.5.0)
 
