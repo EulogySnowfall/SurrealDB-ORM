@@ -1,6 +1,6 @@
 # SurrealDB-ORM - Development Context
 
-> Context document for Claude AI - Last updated: December 2026 (0.39.12)
+> Context document for Claude AI - Last updated: December 2026 (0.39.13)
 
 ## Project Vision
 
@@ -10,7 +10,7 @@
 
 ---
 
-## Current Version: 0.39.12 (Beta) — SurrealDB 3.2.x – 3.3.x (tested 3.3.5)
+## Current Version: 0.39.13 (Beta) — SurrealDB 3.2.x – 3.3.x (tested 3.3.5)
 
 ### Branch Strategy
 
@@ -24,6 +24,31 @@ SurrealDB 2.x users go to SurrealDB-ORM-lite. The permanent `v3` branch was
 cut from `main` at 0.39.9 and releases every 0.39.x from 0.39.10; `main`
 released 0.40.0 (SurrealDB 4.x) on 2026-12-16 and publishes 0.40.0 and later
 only.
+
+### What's New in 0.39.13
+
+One port of a `main` fix contributed by `txltedxgod`: #742 via #744 (port of
+#689 / #661; `surreal_sdk/protocol/cbor.py` only). Pin unchanged (3.3.5).
+`v2`: not needed, the line ended at 0.21.62.
+
+- **`NamedTuple` at the CBOR boundary.** `_preprocess_for_cbor()` and
+  `_RecordIdWalk._visit_container()` return `tuple(converted)` for a tuple
+  whose type has `_fields` (the test #705 uses in `_extract_datetime_values()`)
+  instead of `type(value)(converted)`, which passed the whole list as the
+  first field: `TypeError` with required fields, a different value when the
+  later fields have defaults. Same bytes as the equivalent plain tuple;
+  plain tuples and other `tuple` subclasses are unchanged. The port is
+  byte-for-byte #689's code and tests, with `v3`'s own `encode()` docstring.
+- `v3` now matches `main` at every wire boundary for a `NamedTuple`
+  (#705 in 0.39.10 covered the inlined-dict path).
+- Release-doc corrections carried here: the `NamedTuple` known limitations of
+  `[0.39.3]`, `[0.39.10]`, `[0.39.11]` and `[0.39.12]` marked resolved
+  (CHANGELOG, README, this file).
+- **Open:** the `NamedTuple` branch in `_visit_container()` sits before the
+  `all(new is old ...)` check, so a record id holding a `NamedTuple` is
+  always copied (same bytes; review suggestion on #689, tracked for `main`
+  in #722); `_record_table()` escaped tables (#738 suggestion); the
+  `close()` / `kill()` items of 0.39.11 (#736).
 
 ### What's New in 0.39.12
 
@@ -55,7 +80,7 @@ unchanged (3.3.5). `v2`: not needed, the line ended at 0.21.62.
 - **Open:** `_record_table()` in the change-feed reader could read escaped
   tables through `_record_reference_table()` (review suggestion on #738);
   the `close()` / `kill()` items of 0.39.11 (#736); #689 (`NamedTuple` in
-  the CBOR encoder) is still `main` only.
+  the CBOR encoder) is still `main` only (ported in 0.39.13, #742).
 
 ### What's New in 0.39.11
 
@@ -92,7 +117,7 @@ Two ports of `main` review follow-ups: #728 via #731 (port of #724;
   state, and `kill()` keeps the callback while its request is in flight
   (review suggestions on #724). Not on 0.39.x yet: #718 (port #733), #719
   (port #734), #689 (`NamedTuple` in the CBOR encoder). #733 and #734
-  shipped in 0.39.12.
+  shipped in 0.39.12, #689 in 0.39.13 (#742).
 
 ### What's New in 0.39.10
 
@@ -114,8 +139,9 @@ unchanged (3.3.5). `v2`: not needed, the line ended at 0.21.62.
   skips green) when the tag already exists; the monitor copies validate their
   version output and run `check-release` from `main` only (#710).
   `main`'s `publish.yml` refuses any `v0.39` tag (#702).
-- **Open:** the CBOR encoder half (#661 via #689) is on `main` only, so a
-  `NamedTuple` bound as a parameter still raises `TypeError` on 0.39.x.
+- **Open (resolved in 0.39.13, #742):** the CBOR encoder half (#661 via
+  #689) is on `main` only, so a `NamedTuple` bound as a parameter still
+  raises `TypeError` on 0.39.x.
 
 ### What's New in 0.39.9
 
