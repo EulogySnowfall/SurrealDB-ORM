@@ -11,8 +11,8 @@ Two release lines are maintained:
 | **0.21.x**  | 2.6.x – 2.7.x | `v2`   | :x: (unmaintained) |
 | any other   | -             | -      | :x:                |
 
-`main` supports **SurrealDB 4.x** (floor 4.0, tested against 4.0.1 as of ORM
-0.40.0). Security fixes on `main` ship in the current minor only.
+`main` supports **SurrealDB 4.x** (floor 4.0, tested against 4.0.2 as of ORM
+0.40.1). Security fixes on `main` ship in the current minor only.
 
 The 0.39.x line supports **SurrealDB 3.2.x – 3.3.x** (tested against 3.3.5);
 3.1.x and earlier are not supported. From 0.39.10 it is released from the

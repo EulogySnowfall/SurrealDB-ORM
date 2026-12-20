@@ -6,6 +6,196 @@ and adheres to [SemVer](https://semver.org/) versioning.
 
 ---
 
+## [0.40.1] - 2026-12-19
+
+**Patch release — review follow-ups, two contributed fixes and the SurrealDB
+4.0.2 pin.** Four fixes: #664 via #723 (`surreal_orm/cache.py`,
+`query_set.py`, `auth/mixins.py`, `auth/access.py`, the `encode()`
+docstring in `surreal_sdk/protocol/cbor.py`), #652 via #724
+(`surreal_sdk/connection/websocket.py`), #680 via #718 (`surreal_sdk/utils.py`,
+`surreal_orm/auth/mixins.py`) and #690 via #719
+(`surreal_sdk/connection/http.py`); #718 and #719 were contributed by
+`txltedxgod`. Plus the SurrealDB pin 4.0.1 → 4.0.2 (#729, #725 via #730) and
+a test-only change (#666 via #721). No public API is added
+(`QueryCache.set()` gains an optional `generations=` keyword, used internally
+by `QuerySet.exec()`) and no DDL changes. Floor unchanged (4.0). The same four
+fixes shipped on the 0.39.x line (`v3`) in 0.39.11 and 0.39.12.
+
+### Fixed
+
+- **A `.cache()` read in flight when a write drops its table no longer
+  stores its reply**, which may predate the write. `QueryCache` keeps a
+  generation per table; every drop (`invalidate()`, the write handlers, the
+  relation writes, a `tx=` write when queued and at commit) and `clear()`
+  moves it. `QuerySet.exec()` captures it before sending its query, and
+  `set(..., generations=...)` stores nothing when it has moved; the read
+  still returns the reply it got. Before, a reply that left the server
+  before a write and arrived after it was stored and served until the TTL
+  (#664 via #723).
+- **`refresh_access_token()` no longer reports `Token refresh failed` when
+  only the `$auth` read failed.** A refresh the server refuses still raises
+  `Token refresh failed: ...`; a failure to read `$auth` after the server
+  accepted the refresh raises `Token refresh succeeded but the session
+  record could not be read: ...` and says to sign in again, since the
+  refresh token passed in has already been rotated (#664 via #723).
+- **The sign-up warning names required read-only fields**
+  (`Field(frozen=True)` or `readonly`) in a sentence of their own, whose hint
+  is a default or `server_fields`, never `signup_fields`, which refuses them
+  (#664 via #723).
+- **A live query that cannot be re-created after a reconnect is logged.**
+  `WebSocketConnection._resubscribe_all()` logs one `WARNING` on the
+  `surreal_sdk.connection.websocket` logger for each live query whose
+  re-creation fails, naming the table and the error. The subscription keeps
+  its previous id and is retried on the next reconnect; there is no timed
+  retry. A subscription stopped (`stop()`, `kill()`, `unsubscribe()`) while
+  its re-creation was in flight is logged at `DEBUG` only, since it is never
+  retried. Before, the failure left no trace (#652 via #724).
+- **`WebSocketConnection.kill()` removes the callback even when the `kill`
+  request fails** (timeout, socket dropped). The error still reaches the
+  caller, but `live_queries` no longer lists the id and a late notification
+  no longer reaches the callback (#652 via #724).
+- **`WebSocketConnection.close()` clears the live subscriptions**, the
+  callbacks, the live-id aliases and the held notifications. Before,
+  `close()` then `connect()` on the same object, followed by a socket drop,
+  re-created every query registered before `close()` and fed the old
+  callbacks. A failed `connect()` and a reconnect loop that gives up keep
+  them (#652 via #724).
+- **`validate_token_local()`, `validate_token()` and `authenticate_token()`
+  recognise the model's own records when its table name needs escaping** (a
+  backtick- or angle-bracket-delimited table holding `:` or an escaped
+  backtick). `_is_own_record()` split a `table:id` string at the first `:`
+  and stripped a pair of delimiters without unescaping inside them, so
+  `validate_token_local()` returned `None` for the model's own tokens, and
+  `validate_token()` / `authenticate_token()` refused them under
+  `protocol="json"`. It now reads only the table part, the way SurrealQL
+  reads it, through the private SDK helper
+  `surreal_sdk.utils._record_reference_table()`. Another table, a table that
+  only starts with the model's name and a bare table string are still
+  refused; own-table array and object IDs (`users:['acme', 'a@x']`) are
+  still accepted (#680 via #718, contributed by `txltedxgod`).
+- **`HTTPConnection.import_database()` reports the server's refusal of a
+  large dump.** SurrealDB refuses a `POST /import` it cannot accept on its
+  headers alone (a user without import rights, a rejected token) without
+  reading the body, and drops the connection. `httpx` sends the whole body
+  before it reads the response, so with a dump larger than the socket
+  buffers the client hit the reset and raised `DataImportError` with
+  `code=None`. `import_database()` (and so
+  `SurrealDBConnectionManager.restore_database()` and the CLI `restore`) now
+  checks the rights first with a `POST /import` whose body is only
+  `OPTION IMPORT;`, which runs nothing, and raises `DataImportError` with the
+  server's status (`403`, `401`) and message; the dump is not sent. Measured
+  on SurrealDB 4.0.1 and 3.3.5: `200 []` for root and a database `OWNER`,
+  `403` for a database `EDITOR`, `401` for a rejected token, and no side
+  effect (#690 via #719, contributed by `txltedxgod`).
+
+### Changed
+
+- **SurrealDB pin 4.0.1 → 4.0.2** (#729, the version monitor's pin PR);
+  floor unchanged (4.0). The setup notebooks (00, 13) name the v4.0.2 image,
+  and a unit test keeps the `devops/docker-compose.yml` images on the version
+  in `.surrealdb-version` (#725 via #730). No emitted SurrealQL changes.
+
+### Behaviour changes
+
+- After an explicit `close()`, a new `connect()` on the same
+  `WebSocketConnection` starts with no live subscription, and
+  `LiveSelectStream` / `LiveQuery` objects bound to the closed connection
+  receive no more events (their `stop()` / `unsubscribe()` stay harmless). A
+  failed re-creation after a reconnect now emits a `WARNING` log record
+  (#652).
+- A cached read that races a write of its table is not stored, so the next
+  read costs one extra query. `QueryCache.set()` without `generations=`
+  behaves as before (#664).
+- Two messages are reworded: the error of a failed `$auth` read after a
+  refresh, and the sign-up warning when the model has required read-only
+  fields (#664).
+- `import_database()` sends two requests: the check (`POST /import`, body
+  `OPTION IMPORT;`, under the connection's timeout), then the dump (no client
+  timeout, as before); both count as in flight. The `code=None` message for
+  a connection closed during the upload changed, and a failed check has its
+  own message (#690).
+- The SDK's record-reference parser (`_parse_record_reference()`, used by
+  both connections' `_to_thing()` under CBOR and by `HTTPTransaction`) ends a
+  backtick- or angle-bracket-delimited table at its closing delimiter instead
+  of at the first `:`. `` `a:b`:x `` is now the record `x` of table `a:b` (it
+  was refused as a malformed delimited table); `` `a\`:x `` is now refused as
+  malformed, as the server refuses it (it was read as the ID `x` of table
+  `` a\ ``). A bare delimited table holding `:` (`` `a:b` ``) passed to an RPC
+  method under CBOR is refused with `expected a 'table:id' reference` (the
+  message used to be `malformed backtick-delimited table`) (#680).
+
+### Upgrading
+
+- Code that reuses one `WebSocketConnection` through `close()` then
+  `connect()` and relied on its live queries coming back must subscribe
+  again after `connect()` (`live()`, `LiveSelectStream.start()`,
+  `LiveQuery.subscribe()`) (#652).
+- Code catching `DataImportError` with `code is None` for a refused large
+  import should check `code in (401, 403)` (#690).
+
+### Documentation
+
+- `docs/sdk.md` describes the live-query changes above, the two import
+  requests and what the check cannot cover, and the probe cost of finding
+  "now" on a change feed (about two probes per entry on a small feed, never
+  more than 130); `docs/orm.md` describes the in-flight cached read. The
+  `iter_jsonl()` / `export_jsonl()` Raises no longer list a `_x_` variable
+  name (`.variables()` refuses every `_` name first); the `encode()`
+  docstring says a `date` used as a dict key keeps cbor2's date tag (#652,
+  #664, #690).
+- Release-note corrections: the three live-query known limitations of
+  `[0.39.2]`, the `[0.39.3]` known limitations closed by #664 and the
+  `[0.39.8]` known limitation on escaped table names are marked resolved;
+  the `[0.40.0]` CI bullets now say that every automated version bump stops
+  before creating a branch or PR when the computed tag already exists or the
+  remote tags cannot be listed (#694), and that `check-release` in the
+  SurrealDB monitors runs only from `main` (#702) (#722).
+- `docs/roadmap.md`: the 3.x-era workaround removal (#716) moves to 0.40.2.
+
+### Tests
+
+- New `tests/test_issue_664_unit.py`, `tests/sdk/test_issue_652_unit.py`
+  (15 tests) and `tests/test_issue_725_unit.py`; reference-parser and
+  table-check cases in `tests/test_issue_324_unit.py` and
+  `tests/test_auth_unit.py`; real-socket and integration tests of a refused
+  import in `tests/sdk/test_data_io_sdk_unit.py` and
+  `tests/test_data_io_integration.py`.
+- The Python-support guard's README check has its failure path under test:
+  `_check_readme_range()` holds the README-vs-CI-matrix comparison and its
+  message, and `test_lagging_readme_is_reported` asserts the
+  `AssertionError` and its text (#666 via #721).
+- Unit suite: 7,354 passed on each of Python 3.12 – 3.15; integration:
+  1,114 passed, 1 skipped, 1 xpassed on SurrealDB 4.0.2 (the pin) and the
+  same on the 4.0.0 floor.
+
+### Known limitations
+
+- `close()` clears the live state only once its socket cleanup returns: a
+  `close()` cancelled during that cleanup (for example under
+  `asyncio.wait_for()`), or one whose cleanup raises, keeps the
+  subscriptions (review suggestion on #724).
+- `kill()` keeps the callback registered while the `kill` request is in
+  flight, so a notification arriving before the reply or the timeout still
+  reaches it; the docstring's "no notification reaches the callback" holds
+  once `kill()` returns or raises (review suggestion on #724).
+- A cached entry also holds the prefetched rows of `prefetch_related()`, but
+  only the main table's generation is captured and the entry is indexed
+  under the main table only: a write to the prefetched table neither refuses
+  an in-flight reply nor drops the entry. This predates 0.40.1 (review
+  suggestion on #723).
+- A user's rights revoked, or a token running out, between the import check
+  and the upload, or a large body the server refuses after reading its
+  start, can still surface as `DataImportError` with `code=None`
+  (documented in `docs/sdk.md`).
+- Under `protocol="json"`, the change-feed reader still counts each change of
+  a table whose name is escaped as its own unit (`_record_table()` returns
+  `None` for a delimited table, the `[0.39.5]` open item); it could read the
+  table through `_record_reference_table()` now.
+- The 3.x-era workarounds (the `Subquery` `LET` prelude among them) are
+  still in place; their removal is #716 (0.40.2).
+
+---
+
 ## [0.40.0] - 2026-12-16
 
 **Minor release — SurrealDB 4.x on `main` (roadmap v0.40.0, #581 via #717).**
@@ -212,12 +402,15 @@ security fixes only). 0.40 is tested against SurrealDB 4.x only.
   Dependabot `uv` update merged on `main` is synced to `v3`. `main`'s branch
   guard refuses `v3` heads, and `main`'s `tag-release.yml` triggers on `main`
   only. The SurrealDB monitors drop their unused `release-notes` output and
-  validate the version output before acting on it (#579 via #694).
+  validate the version output before acting on it. Every automated version
+  bump stops before creating a branch or PR when the computed tag already
+  exists or the remote tags cannot be listed (#579 via #694).
 - **The 0.39.x patch series belongs to `v3`:** while `main` was 0.39.x, its
   automated version bumps opened no version-bump PR, `main`'s `publish.yml`
   refuses `v0.39*` tags and its `tag-release.yml` refuses a `0.39` release
-  subject; the `v3` monitor and sync act whatever `main`'s version is (#698
-  via #702).
+  subject; the `v3` monitor and sync act whatever `main`'s version is.
+  `check-release` in the SurrealDB monitors runs only from `main` (#698 via
+  #702).
 - **The ended `v2` line:** Dependabot no longer opens updates on `v2`, the
   sync job syncs `uv` updates to `v3` only (#703 via #704), and the
   SurrealDB 2.X version monitor is removed; a test guards against any
@@ -543,13 +736,14 @@ supported range 3.2.x – 3.3.x).
 
 ### Known limitations
 
-- For a string ID, the shared table check strips a quoted table name's
+- ~~For a string ID, the shared table check strips a quoted table name's
   delimiters without reading back the escapes inside them, so a model whose
   table name has to be escaped (one containing a backtick, for example)
   gets `None` from `validate_token_local()` for its own tokens; before this
   release the method returned the id. `validate_token()` reads such a
   record id the same way when the protocol is JSON (review suggestion on
-  #676).
+  #676).~~ Resolved in 0.40.1 (#680 via #718): the table part is read back
+  as SurrealQL reads it.
 
 ---
 
@@ -918,29 +1112,33 @@ The SurrealDB pin is unchanged (tested against 3.3.5, supported range
   scan, which needed one request below 1000 entries: about 10 probes for a
   few entries written over a second, about 40 for twenty entries over a
   minute. Each probe is one sequential request (review suggestion on #650).
-- `refresh_access_token()`: if reading `$auth` fails after the server has
+- ~~`refresh_access_token()`: if reading `$auth` fails after the server has
   accepted the refresh, the error still reads `Token refresh failed: ...`,
   although the refresh token passed in has already been rotated and the new
   pair is dropped. Sign in again rather than retrying with the same refresh
-  token (review suggestion on #655).
-- The cache: a `.cache()` read whose query was sent before a write and whose
-  reply arrives after the entries were dropped still stores its result, which
-  is then served until the TTL runs out (transactional or not). An HTTP commit
-  cancelled after the server applied the batch skips the drop at commit
-  (review suggestion on #656).
-- The `iter_jsonl()` / `export_jsonl()` docstring still lists a
+  token (review suggestion on #655).~~ Resolved in 0.40.1 (#664): the error
+  reads `Token refresh succeeded but the session record could not be read`.
+- The cache: ~~a `.cache()` read whose query was sent before a write and
+  whose reply arrives after the entries were dropped still stores its result,
+  which is then served until the TTL runs out (transactional or not)~~
+  (resolved in 0.40.1, #664). An HTTP commit cancelled after the server
+  applied the batch skips the drop at commit (review suggestion on #656).
+- ~~The `iter_jsonl()` / `export_jsonl()` docstring still lists a
   `.variables()` name starting with `_x_` under `ValueError`; `.variables()`
-  now refuses any name starting with `_` first (review suggestion on #653).
-- The sign-up warning suggests `signup_fields` for every field it names, but a
-  read-only field (`Field(frozen=True)` or `readonly`) cannot be a sign-up
+  now refuses any name starting with `_` first (review suggestion on
+  #653).~~ Resolved in 0.40.1 (#664).
+- ~~The sign-up warning suggests `signup_fields` for every field it names, but
+  a read-only field (`Field(frozen=True)` or `readonly`) cannot be a sign-up
   field: `signup_fields` refuses it with `ValueError`. Give such a field a
-  default or list it in `server_fields` (review suggestion on #658).
+  default or list it in `server_fields` (review suggestion on #658).~~
+  Resolved in 0.40.1 (#664): read-only fields get their own hint.
 - `examples/15_surrealdb3_features.ipynb` defines a USER model with a required
   `name` and no `signup_fields`, so its `define_access()` cell now emits the
   warning (#660).
 - CBOR: a `date` used as a dict key keeps cbor2's native date tag (keys are
-  only checked, never converted); the `encode()` docstring does not say so
-  yet (review suggestion on #659). Encoding a `NamedTuple` value fails locally
+  only checked, never converted); ~~the `encode()` docstring does not say so
+  yet (review suggestion on #659)~~ the docstring says so from 0.40.1
+  (#664). Encoding a `NamedTuple` value fails locally
   with `TypeError`, as a plain value before this release and now also inside a
   record id when something in it is converted (#661).
 - Two of the 0.38.5 known limitations are resolved: the `date` inside a
@@ -1062,17 +1260,22 @@ SurrealDB pin is unchanged (tested against 3.3.5, supported range 3.2.x –
 
 ### Known limitations
 
-- A subscription whose `LIVE SELECT` fails on a live session stays
+- ~~A subscription whose `LIVE SELECT` fails on a live session stays
   registered under its previous id until the next socket drop, which may
   never come. Nothing reports it meanwhile: `conn.live_queries` does not list
-  it, `stream.live_id` keeps the previous id and `on_reconnect` is not called.
-- `WebSocketConnection.kill()` removes the callback only after the `kill`
+  it, `stream.live_id` keeps the previous id and `on_reconnect` is not
+  called.~~ Resolved in 0.40.1 (#652): each failed re-creation is logged as a
+  `WARNING`; the retry still waits for the next reconnect.
+- ~~`WebSocketConnection.kill()` removes the callback only after the `kill`
   request returns. If that request fails or times out while the server-side
   query survives, the callback keeps receiving notifications and
-  `conn.live_queries` keeps listing the id (this predates 0.39.2).
-- `close()` keeps the registered live subscriptions. Reusing the same
+  `conn.live_queries` keeps listing the id (this predates 0.39.2).~~
+  Resolved in 0.40.1 (#652): the callback is removed even when the request
+  fails.
+- ~~`close()` keeps the registered live subscriptions. Reusing the same
   connection object after `close()` and `connect()` re-creates the
-  pre-close queries on the next reconnect.
+  pre-close queries on the next reconnect.~~ Resolved in 0.40.1 (#652):
+  `close()` clears the live state.
 
 ### Documentation
 
