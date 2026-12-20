@@ -1,6 +1,6 @@
 # SurrealDB-ORM - Development Context
 
-> Context document for Claude AI - Last updated: December 2026 (0.40.1)
+> Context document for Claude AI - Last updated: December 2026 (0.40.2)
 
 ## Project Vision
 
@@ -10,7 +10,7 @@
 
 ---
 
-## Current Version: 0.40.1 (Beta) — SurrealDB 4.x, floor 4.0 (tested 4.0.2)
+## Current Version: 0.40.2 (Beta) — SurrealDB 4.x, floor 4.0 (tested 4.0.2)
 
 ### Branch Strategy
 
@@ -23,6 +23,39 @@
 SurrealDB 2.x users go to SurrealDB-ORM-lite. The 0.39.x series ships from
 the permanent `v3` branch from 0.39.10; `main` publishes 0.40.0 and later
 only (its `publish.yml` refuses `v0.39*` tags, #702).
+
+### What's New in 0.40.2
+
+One fix PR, #743 via #746 (`surreal_sdk/connection/websocket.py`,
+`cache.py`, `query_set.py`, `auth/mixins.py`; `docs/sdk.md`, `docs/orm.md`):
+the 0.40.1 review follow-ups (#741 items 1-4). Pin unchanged (4.0.2), floor
+4.0. `v2`: n/a (ended); the 3.x half is #736 on `v3`. #716 moves to 0.40.3.
+
+- **`close()` clears the live state in a `finally`** around `_cleanup()`
+  (still after it, so a `live()` resuming during the cleanup is dropped too):
+  a `close()` cancelled under `asyncio.wait_for()` or a raising cleanup no
+  longer keeps subscriptions, callbacks, aliases and held notifications.
+- **`kill()` pops the callback right after
+  `_unregister_live_subscription()`**, before the `kill` RPC; `LiveQuery` /
+  `LiveSelectStream` go through it.
+- **A cached prefetching read is tied to every table it read.**
+  `QuerySet.exec()` captures the edge tables' generations with the model's
+  before its query and reads the generation clock; the prefetched records'
+  tables come from the replies (`_execute_prefetch()` returns them) and
+  `QueryCache._dropped_since()` refuses the entry if one was dropped after
+  that clock. `set()` indexes the entry under every table in `generations`;
+  `_remove_key()` / `_drop_bucket()` unindex it from every bucket, so
+  `stats()["tables"]` now counts those tables too. A dangling edge (no
+  readable table) is never cached.
+- **`refresh_access_token()`:** both session-read failures end with the
+  shared `_REFRESHED_SIGN_IN_AGAIN` hint; an integration test checks that
+  4.0.2 refuses the old refresh token after a refresh.
+- Release-doc corrections carried here (#741 items 6-7): the "Resolved in
+  0.40.1" notes of `[0.39.2]`, `[0.39.3]`, `[0.39.8]` name the `v3` release
+  too (0.39.11 / 0.39.12), and the `[0.40.1]` intro links the `v3`
+  CHANGELOG.
+- **Still open:** #741 item 5 (notebook images not tied to the pin), #671
+  (JSON change-feed units), #716 (3.x-era workarounds, 0.40.3).
 
 ### What's New in 0.40.1
 
@@ -39,13 +72,15 @@ already shipped on `v3` (0.39.11, 0.39.12). #716 moves to 0.40.2.
   relation writes, `tx=` queue and commit) and on `clear()`; `QuerySet.exec()`
   captures it before sending and `set(..., generations=...)` refuses the
   entry if it moved. Only the main table is captured: prefetched rows in the
-  same entry are not tracked (pre-existing, review suggestion on #723).
+  same entry are not tracked (pre-existing, review suggestion on #723;
+  resolved in 0.40.2, #743).
 - **Live state belongs to the session.** `_resubscribe_all()` logs a
   `WARNING` per failed re-creation (DEBUG if the subscription was stopped
   meanwhile; no timed retry); `kill()` pops the callback in a `finally`;
   `close()` clears subscriptions, callbacks, aliases and held notifications
   after `_cleanup()`, so a cancelled or failing cleanup keeps them (review
-  suggestion on #724).
+  suggestion on #724; resolved in 0.40.2, #743, which also pops the
+  callback before the `kill` RPC).
 - **Delimited tables end at their closing delimiter.**
   `_split_record_reference()` feeds `_parse_record_reference()` and the new
   `_record_reference_table()`, which reads only the table so array / object
@@ -104,7 +139,7 @@ and #660), plus two `NamedTuple` fixes contributed by `txltedxgod` (#661 via
   `migrations` not read (#712); populated SCHEMALESS → SCHEMAFULL (#711) and
   `TYPE RELATION` (#714); bucket levels (#715, 0.46.0); 3.x-era workarounds
   such as the `Subquery` `LET` prelude (#147 XPASSes on 4.0.x), removal
-  planned for 0.40.2 (#716).
+  planned for 0.40.3 (#716).
 - Release-doc corrections carried here: `[0.39.9]` #402 bullet names the
   change-feed reader (#692 item 9); `[0.39.10]` (released from `v3`) is
   copied into `main`'s CHANGELOG with the `v3` release-chain checks and the
@@ -180,7 +215,8 @@ One fix, #375 via #676 (`surreal_orm/auth/mixins.py` only). Pin unchanged
   first assertion.
 - Release-doc corrections: 0.35.1 known limitation marked resolved;
   `refresh_access_token()` added to 0.35.1's routed auth methods.
-- **Open (review suggestion on #676; resolved in 0.40.1, #680 via #718):**
+- **Open (review suggestion on #676; resolved in 0.40.1, #680 via #718;
+  0.39.12 on `v3`):**
   for a string ID, `_is_own_record()`
   strips a quoted table's delimiters without unescaping inside them, so a
   table name that needs escaping never matches; reading it through
@@ -336,7 +372,7 @@ and #612 via #659 (`surreal_sdk/protocol/cbor.py`). Pin unchanged (3.3.5).
   is converted, the caller's `RecordId` is never modified (copy only on
   changed paths), the cycle guard stays. Dict keys are range-checked
   (`_check_key()`), never converted. The signed 64-bit question is #657.
-- **Open (review suggestions; resolved in 0.40.1 by #664: the `$auth`
+- **Open (review suggestions; resolved in 0.40.1 by #664, 0.39.11 on `v3`: the `$auth`
   message, the in-flight cache read, the `iter_jsonl()` and `encode()`
   docstrings, the read-only sign-up hint):** changes between the `since` instant and the
   datetime check's marker are not covered by the warning (on in-memory or
@@ -380,7 +416,7 @@ Resolves the three live-query items of the 0.34.8 *Known limitations*.
   notifications go to a bounded `deque` (128) and are replayed in order.
 - **`_preprocess_for_cbor()` walks a `RecordId` read-only** to warn on a
   naive `datetime` (cycle-safe, bytes unchanged).
-- **Open (review suggestions on #648; resolved in 0.40.1, #652):** a resubscribe that fails on a live
+- **Open (review suggestions on #648; resolved in 0.40.1, #652; 0.39.11 on `v3`):** a resubscribe that fails on a live
   session is silent until the next drop (no log); `kill()` pops the callback
   only after the RPC returns; `close()` keeps `_live_subscriptions`,
   `_live_callbacks` and `_live_id_aliases`.
