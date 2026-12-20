@@ -1,6 +1,6 @@
 # SurrealDB-ORM - Development Context
 
-> Context document for Claude AI - Last updated: December 2026 (0.40.3)
+> Context document for Claude AI - Last updated: December 2026 (0.40.4)
 
 ## Project Vision
 
@@ -10,7 +10,7 @@
 
 ---
 
-## Current Version: 0.40.3 (Beta) — SurrealDB 4.x, floor 4.0 (tested 4.0.2)
+## Current Version: 0.40.4 (Beta) — SurrealDB 4.x, floor 4.0 (tested 4.0.2)
 
 ### Branch Strategy
 
@@ -23,6 +23,29 @@
 SurrealDB 2.x users go to SurrealDB-ORM-lite. The 0.39.x series ships from
 the permanent `v3` branch from 0.39.10; `main` publishes 0.40.0 and later
 only (its `publish.yml` refuses `v0.39*` tags, #702).
+
+### What's New in 0.40.4
+
+One fix, #756 via #758 (`query_set.py` only). Pin unchanged (4.0.2), floor
+4.0. `v2`: n/a (ended); `v3` has the same code, port to follow there (the
+#751 port, #757, is merged on `v3` as #759). #716 moves to 0.40.5.
+
+- **The main query's bindings go through `_cache_fingerprint()`** before
+  `make_key()`, one value at a time: `exec()` builds
+  `{name: _cache_fingerprint(value)}`, so the names stay dict keys (still
+  sorted by `make_key()`), then adds `_pfp` / `_pfq` as before. `make_key()`
+  itself is unchanged. `None`, `bool`, `int`, `float` and `str` pass through
+  (exact types), so a read bound only to those keeps its key; anything else
+  (a `RecordId`, `Decimal`, `datetime`, a `StrEnum` / `IntEnum` member, any
+  list, tuple or dict) gets a new key once.
+- Release-doc corrections carried here: the 0.40.3 "Still open" binding
+  item and the `[0.40.3]` known limitation are marked resolved; the #716
+  forecasts (CHANGELOG `[0.40.1]` – `[0.40.3]`, the 0.40.0, 0.40.2 and
+  0.40.3 sections below) name 0.40.5.
+- **Still open:** dicts with the same items in another order get separate
+  entries (`_cache_fingerprint()` keeps insertion order, `sort_keys=True`
+  no longer reaches them; a cache miss, never wrong rows; review suggestion
+  on #758); #741 item 5, #671, #716 (0.40.5).
 
 ### What's New in 0.40.3
 
@@ -49,8 +72,8 @@ follow there. #716 moves to 0.40.4.
   `NamedTuple` `TypeError` resolved (0.40.0, #689).
 - **Still open:** the main query's own bindings still go to `make_key()`
   through `default=str` (review suggestion on #754; routing them through
-  `_cache_fingerprint()` changes every existing key); #741 item 5, #671,
-  #716 (0.40.4).
+  `_cache_fingerprint()` changes every existing key; resolved in 0.40.4,
+  #756); #741 item 5, #671, #716 (0.40.5).
 
 ### What's New in 0.40.2
 
@@ -83,7 +106,7 @@ the 0.40.1 review follow-ups (#741 items 1-4). Pin unchanged (4.0.2), floor
   too (0.39.11 / 0.39.12), and the `[0.40.1]` intro links the `v3`
   CHANGELOG.
 - **Still open:** #741 item 5 (notebook images not tied to the pin), #671
-  (JSON change-feed units), #716 (3.x-era workarounds, 0.40.4).
+  (JSON change-feed units), #716 (3.x-era workarounds, 0.40.5).
 
 ### What's New in 0.40.1
 
@@ -167,7 +190,7 @@ and #660), plus two `NamedTuple` fixes contributed by `txltedxgod` (#661 via
   `migrations` not read (#712); populated SCHEMALESS → SCHEMAFULL (#711) and
   `TYPE RELATION` (#714); bucket levels (#715, 0.46.0); 3.x-era workarounds
   such as the `Subquery` `LET` prelude (#147 XPASSes on 4.0.x), removal
-  planned for 0.40.4 (#716).
+  planned for 0.40.5 (#716).
 - Release-doc corrections carried here: `[0.39.9]` #402 bullet names the
   change-feed reader (#692 item 9); `[0.39.10]` (released from `v3`) is
   copied into `main`'s CHANGELOG with the `v3` release-chain checks and the
