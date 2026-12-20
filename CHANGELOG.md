@@ -6,6 +6,82 @@ and adheres to [SemVer](https://semver.org/) versioning.
 
 ---
 
+## [0.39.14] - 2026-12-19
+
+**Patch release — the 0.39.11 review follow-ups on the `v3` line.** One fix
+PR, #736 via #750 (`surreal_sdk/connection/websocket.py`,
+`surreal_orm/cache.py`, `query_set.py`, `auth/mixins.py`; `docs/orm.md`),
+the 3.x counterpart of `main`'s #746 (0.40.2). It closes the live-query known
+limitations of `[0.39.11]`. No public API is added (`QueryCache.set()`'s
+existing optional `generations=` keyword now also indexes the entry under
+each table it names) and no DDL changes. The SurrealDB pin is unchanged
+(tested against 3.3.5, supported range 3.2.x – 3.3.x).
+
+### Fixed
+
+- **`WebSocketConnection.close()` drops the live state even when it is
+  interrupted.** The subscriptions, callbacks, first-id aliases and held
+  notifications are cleared in a `finally` after the socket cleanup. Before,
+  a `close()` cancelled during that cleanup (for example under
+  `asyncio.wait_for()`), or one whose cleanup raised, kept them, so a later
+  `connect()` followed by a drop re-created the live queries registered
+  before the close. The cancellation or the error still reaches the caller
+  (#736 via #750).
+- **`WebSocketConnection.kill()` removes the callback before sending the
+  `kill` request**, so a notification arriving while the request is in
+  flight is no longer dispatched. `LiveQuery.unsubscribe()` and
+  `LiveSelectStream.stop()` go through `kill()` and behave the same (#736).
+- **A `.cache()` read with `prefetch_related()` is tied to the prefetched
+  tables too**: each edge table and the table of each related record it
+  read. A write to one of them drops the entry, and one made while the read
+  is in flight keeps the reply from being stored (the read still returns
+  it). Before, only the model's table was tracked, so the prefetched rows
+  held in the same entry stayed stale until the TTL. A prefetched record
+  whose table cannot be told (a dangling edge, or an id that cannot be read)
+  makes the read uncacheable: the rows are returned and attached as before,
+  but not stored (#736).
+- **`refresh_access_token()` gives the same hint on both session-read
+  failures after an accepted refresh**: when reading `$auth` raises and when
+  `$auth` is empty, the error ends with "The refresh token passed in may
+  already be revoked; sign in again." Before, the first said "is revoked"
+  and the empty-`$auth` error had no hint (#736).
+
+### Changed
+
+- **Behaviour change:** a cancelled or failing `close()` now drops the live
+  subscriptions, as its docstring already said; after it, a new `connect()`
+  on the same object starts with none.
+- **Behaviour change:** notifications for a live query being killed stop as
+  soon as `kill()` is called, before its reply.
+- **Behaviour change:** cached prefetching reads are invalidated by writes to
+  their edge and target tables (more cache misses, no stale related rows),
+  and one with a dangling edge is no longer stored (it was kept until the
+  TTL). `QueryCache.stats()["tables"]` counts the edge and target tables of
+  a cached prefetching read too. Same rule as `main` 0.40.2 (#746).
+- The two refresh error messages changed text.
+
+### Documentation
+
+- `docs/orm.md` says what a cached prefetching read is tied to (#750).
+- The `[0.39.11]` known limitations on `close()` and `kill()` are marked
+  resolved, and so are the pointers to them in `[0.39.12]` and `[0.39.13]`.
+- Root `CLAUDE.md` wording (#747): the 0.39.3 section marks the `NamedTuple`
+  claim ported in 0.39.13 (#742), and the 0.39.13 section says the port
+  makes `protocol/cbor.py` and its two test files identical to `main`'s.
+
+### Known limitations
+
+- `main` 0.40.2 words the refresh hint "is revoked", backed by an
+  integration test on SurrealDB 4.0.2 where the refresh token passed in is
+  refused after a successful refresh; on 0.39.x no test checks that on 3.x
+  yet, hence "may already be revoked" (review suggestion on #750).
+- A `RecordId` whose id holds a `NamedTuple` is always copied, even with
+  nothing to convert (the `[0.39.13]` item, #722).
+- Under `protocol="json"`, the change-feed reader still counts each change of
+  a table whose name is escaped as its own unit (the `[0.39.12]` item).
+
+---
+
 ## [0.39.13] - 2026-12-19
 
 **Patch release — one `main` fix ported to the `v3` line.** #742 via #744
@@ -50,7 +126,7 @@ range 3.2.x – 3.3.x).
 - Under `protocol="json"`, the change-feed reader still counts each change of
   a table whose name is escaped as its own unit (the `[0.39.12]` item).
 - The `[0.39.11]` known limitations on `close()` and `kill()` are still open
-  (#736).
+  (#736). Resolved in 0.39.14 (#750).
 
 ---
 
@@ -139,7 +215,7 @@ against 3.3.5, supported range 3.2.x – 3.3.x).
 - Binding a `NamedTuple` through the CBOR encoder still raises `TypeError` on
   0.39.x (#661 via #689 is on `main` only). Resolved in 0.39.13 (#742).
 - The `[0.39.11]` known limitations on `close()` and `kill()` are still open
-  (#736).
+  (#736). Resolved in 0.39.14 (#750).
 
 ---
 
@@ -227,14 +303,16 @@ unchanged (tested against 3.3.5, supported range 3.2.x – 3.3.x).
 
 ### Known limitations
 
-- `close()` clears the live state only once its socket cleanup returns: a
+- ~~`close()` clears the live state only once its socket cleanup returns: a
   `close()` cancelled during that cleanup (for example under
   `asyncio.wait_for()`), or one whose cleanup raises, keeps the
-  subscriptions (review suggestion on #724, same code on `v3`).
-- `kill()` keeps the callback registered while the `kill` request is in
+  subscriptions (review suggestion on #724, same code on `v3`).~~ Resolved
+  in 0.39.14 (#750).
+- ~~`kill()` keeps the callback registered while the `kill` request is in
   flight, so a notification arriving before the reply or the timeout still
   reaches it; the docstring's "no notification reaches the callback" holds
-  once `kill()` returns or raises (review suggestion on #724).
+  once `kill()` returns or raises (review suggestion on #724).~~ Resolved in
+  0.39.14 (#750).
 - Two `main` fixes are not on 0.39.x yet: escaped table names in the
   model-table check of `validate_token_local()` / `_is_own_record()` (#680
   via #718, port tracked in #733) and the server's refusal of a large
