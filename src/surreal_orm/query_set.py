@@ -59,6 +59,7 @@ if TYPE_CHECKING:
 import logging
 
 from surreal_sdk.protocol.cbor import RecordId
+from surreal_sdk.utils import _record_reference_table
 
 from .model_base import SurrealDbError, _raise_on_statement_error, _to_file_ref, _to_record_link
 
@@ -67,6 +68,23 @@ logger = logging.getLogger(__name__)
 # Element lookups whose rendering is one parenthesized group, so a negation
 # goes in front of it (``NOT (type::is_array(F) AND …)``) rather than around it.
 _GROUPED_ELEMENT_LOOKUPS = frozenset({"any", "all"})
+
+
+def _prefetched_record_table(node: Any) -> str | None:
+    """The table of the record a prefetch row read (``{"out": {"id": ...}}``), else ``None``.
+
+    A ``RecordId`` (CBOR) gives its table; a ``table:id`` string (``protocol="json"``)
+    is read as the SDK reads the table of a record reference. Anything else, a
+    dangling edge whose ``out`` is ``NONE`` included, is ``None``: the cached
+    read then cannot name every table it depends on.
+    """
+    target = node.get("out") if isinstance(node, dict) else None
+    record_id = target.get("id") if isinstance(target, dict) else None
+    if isinstance(record_id, RecordId):
+        return record_id.table
+    if isinstance(record_id, str):
+        return _record_reference_table(record_id)
+    return None
 
 
 def _is_element_group(children: list[Q | tuple[str, str, Any]]) -> bool:
@@ -1735,10 +1753,14 @@ class QuerySet(Generic[T]):
             return " ".join(prelude) + " " + query
         return query
 
+    def _prefetch_edge_tables(self) -> list[str]:
+        """The edge tables ``_execute_prefetch()`` reads, one per ``prefetch_related()`` entry."""
+        return [item.relation_name if isinstance(item, Prefetch) else item for item in self._prefetch_related]
+
     async def _execute_prefetch(
         self,
         instances: list[Any],
-    ) -> None:
+    ) -> set[str] | None:
         """
         Batch-fetch related objects for a list of parent instances.
 
@@ -1748,9 +1770,15 @@ class QuerySet(Generic[T]):
 
         Args:
             instances: The parent model instances returned by the main query.
+
+        Returns:
+            The tables of the prefetched records (for ``.cache()``, which
+            indexes the read under them), or ``None`` when the table of one of
+            them cannot be told.
         """
+        tables: set[str] | None = set()
         if not instances:
-            return
+            return tables
 
         client = await SurrealDBConnectionManager.get_client(self.model.get_connection_name())
 
@@ -1816,6 +1844,9 @@ class QuerySet(Generic[T]):
             # Group results by source (the 'in' field)
             grouped: dict[str, list[dict[str, Any]]] = {}
             for record in result.all_records or []:
+                if tables is not None:
+                    table = _prefetched_record_table(record)
+                    tables = None if table is None else tables | {table}
                 if isinstance(record, dict):
                     in_ref = record.get("in", "")
                     if hasattr(in_ref, "__str__"):
@@ -1832,6 +1863,8 @@ class QuerySet(Generic[T]):
                     thing = format_thing(self._model_table, sid) if sid else ""
                     related = grouped.get(thing, [])
                     inst._attach_value(to_attr, related)
+
+        return tables
 
     def _coerce_filter_value(
         self,
@@ -2487,6 +2520,7 @@ class QuerySet(Generic[T]):
         cache_key: str | None = None
         cache_connection: ConnectionIdentity | None = None
         cache_generations: dict[str, int] | None = None
+        cache_clock = 0
         if self._cache_ttl is not None:
             from .cache import QueryCache
 
@@ -2508,8 +2542,12 @@ class QuerySet(Generic[T]):
             cache_key = QueryCache.make_key(query, key_vars, self._model_table, connection=cache_connection)
             # Captured before the query is sent: a write that drops the table
             # while the query is in flight moves the generation, and set()
-            # then refuses the reply, which may predate the write.
-            cache_generations = QueryCache._capture_generations(self._model_table)
+            # then refuses the reply, which may predate the write. A prefetch
+            # also reads its edge tables (known now) and the tables of the
+            # records they point to (known from the reply): the clock read
+            # here tells whether one of those was dropped since.
+            cache_generations = QueryCache._capture_generations(self._model_table, *self._prefetch_edge_tables())
+            cache_clock = QueryCache._generation_clock
             cached = QueryCache.get(cache_key)
             if cached is not None:
                 return cached  # type: ignore[no-any-return]
@@ -2562,13 +2600,19 @@ class QuerySet(Generic[T]):
                         inst._attach_value(k, v)
 
         # ── Prefetch related ─────────────────────────────────────────────
+        prefetched_tables: set[str] | None = set()
         if self._prefetch_related and isinstance(parsed, list):
-            await self._execute_prefetch(parsed)
+            prefetched_tables = await self._execute_prefetch(parsed)
 
         # ── Cache: store result (after prefetch, so hits include prefetched data)
-        if cache_key is not None:
+        if cache_key is not None and cache_generations is not None:
             from .cache import QueryCache
 
+            if prefetched_tables is None or QueryCache._dropped_since(cache_clock, *prefetched_tables):
+                # A prefetched record whose table cannot be told, or a table
+                # dropped while the read was in flight: not stored.
+                return parsed  # type: ignore[return-value]
+            cache_generations.update(QueryCache._capture_generations(*prefetched_tables))
             QueryCache.set(
                 cache_key,
                 parsed,
