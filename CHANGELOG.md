@@ -6,6 +6,91 @@ and adheres to [SemVer](https://semver.org/) versioning.
 
 ---
 
+## [0.39.15] - 2026-12-20
+
+**Patch release — two follow-ups on the `v3` line.** #757 via #759 (port of
+`main`'s #754 / #751, shipped there in 0.40.3; `surreal_orm/query_set.py`,
+`docs/orm.md`) and #753 via #760 (`surreal_orm/auth/mixins.py`, tests). No
+public API is added and no DDL changes. The SurrealDB pin is unchanged
+(tested against 3.3.5, supported range 3.2.x – 3.3.x).
+
+### Fixed
+
+- **A `.cache()` read with `prefetch_related()` is keyed by its `Prefetch`
+  querysets too**: their rendered filters, `.variables()` values, ordering,
+  limit and offset. Before, the prefetch part of the key held only
+  `relation_name:to_attr`, so two cached reads that differed only by a
+  `Prefetch(..., queryset=...)` (another filter, another declared variable
+  value) shared one entry, and the second was served the related records of
+  the first until the TTL ran out. The prefetch query and the key now render
+  the queryset's condition and variables through one private helper
+  (`QuerySet._prefetch_filter()`), so the key covers what the prefetch query
+  sends; those variables are keyed with their type, so values that print
+  alike (`"t:1"`, `RecordId("t", "1")`, `RecordId("t", 1)`, `Decimal("1")`
+  and `"1"`) get separate entries (#757 via #759, port of #751 / #754).
+- **`refresh_access_token()` says "The refresh token passed in is revoked;
+  sign in again."** after a refresh the server accepted but whose session
+  record could not be read (both failures: reading `$auth` raises, or
+  `$auth` is empty). 0.39.14 said "may already be revoked". A second
+  refresh with the token passed in is refused on SurrealDB 3.3.5 and on
+  3.2.6, as on `main` (#753 via #760).
+
+### Changed
+
+- **Behaviour change:** only the cache key changes, and only for reads with
+  a `Prefetch` queryset; a plain string prefetch and a `Prefetch` without a
+  queryset keep the key they had, and the prefetch query sends the same text
+  and variables as before. The cache lives in process memory, so after the
+  upgrade an affected read misses the cache once (#759).
+- **Behaviour change:** the text of both `refresh_access_token()`
+  session-read error messages changes ("may already be revoked" → "is
+  revoked"); the exception types are unchanged, but code matching the old
+  text must be updated (#760).
+
+### Documentation
+
+- `docs/orm.md`: a cached prefetching read is keyed by its `Prefetch`
+  querysets too (#759).
+- The `[0.39.14]` known limitation on the refresh hint wording is marked
+  resolved; README "What's New in 0.39.14" and the root `CLAUDE.md` 0.39.14
+  section say the wording changed in 0.39.15 (#760).
+
+### Tests
+
+- New `tests/test_issue_751_unit.py` (24 tests) and
+  `tests/test_issue_751_integration.py` (3 tests), the same files as on
+  `main` (#759).
+- New `tests/test_issue_753_integration.py`, `main`'s #743 integration tests
+  ported to 3.x: own record access `WITH REFRESH`, a second refresh with the
+  token passed in refused on 3.3.5 and 3.2.6, and the prefetch-cache checks.
+  The #736 cache integration test now checks the cached titles before the
+  relate (it had an always-true assertion) (#760).
+- Unit suite: 7,101 passed on each of Python 3.12 – 3.15 (#759; #760 adds
+  no unit test); integration on the release tree: 1,098 passed, 1 skipped,
+  1 xpassed on SurrealDB 3.3.5 (the pin).
+
+### Known limitations
+
+- The main query's own bound values are still keyed through `str()`: on a
+  field that is not a foreign key, `filter(note="t:1").cache()` and
+  `filter(note=RecordId("t", "1")).cache()` (or `Decimal("1")` and `"1"`)
+  share one entry while the server answers them differently. `main` fixed it
+  in 0.40.4 (#756 via #758); its port to `v3` is tracked in #762.
+- A dict bound in a `Prefetch` queryset's variables is keyed in insertion
+  order, so two dicts holding the same items in a different order get two
+  entries (one extra cache miss, never wrong rows; same code on `main`,
+  #762 item 1).
+- `order_by()`, `limit()` and `offset()` on a `Prefetch` queryset are part
+  of the key but are not applied to the prefetch query (unchanged): two
+  reads differing only by them attach the same rows and cost one extra miss
+  (review suggestion on #759, same on `main`).
+- A `RecordId` whose id holds a `NamedTuple` is always copied, even with
+  nothing to convert (the `[0.39.13]` item, #722).
+- Under `protocol="json"`, the change-feed reader still counts each change of
+  a table whose name is escaped as its own unit (the `[0.39.12]` item).
+
+---
+
 ## [0.39.14] - 2026-12-19
 
 **Patch release — the 0.39.11 review follow-ups on the `v3` line.** One fix
@@ -74,7 +159,9 @@ each table it names) and no DDL changes. The SurrealDB pin is unchanged
 - `main` 0.40.2 words the refresh hint "is revoked", backed by an
   integration test on SurrealDB 4.0.2 where the refresh token passed in is
   refused after a successful refresh; on 0.39.x no test checks that on 3.x
-  yet, hence "may already be revoked" (review suggestion on #750).
+  yet, hence "may already be revoked" (review suggestion on #750). Resolved
+  in 0.39.15 (#753 via #760): same wording as `main`, checked on 3.3.5 and
+  3.2.6.
 - A `RecordId` whose id holds a `NamedTuple` is always copied, even with
   nothing to convert (the `[0.39.13]` item, #722).
 - Under `protocol="json"`, the change-feed reader still counts each change of
