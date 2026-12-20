@@ -242,13 +242,21 @@ class WebSocketConnection(BaseSurrealConnection):
         receives nothing more (its ``stop()`` / ``unsubscribe()`` stays
         harmless). A failed ``connect()`` and a reconnect that gives up keep
         them: only an explicit ``close()`` drops them.
+
+        They are dropped once the cleanup ends, however it ends: a ``close()``
+        cancelled while it waits on the reader task, the reconnect task or the
+        socket close, or one whose cleanup raises, still forgets them (the
+        cancellation or the error then reaches the caller).
         """
         self._closing = True
-        await self._cleanup()
-        self._live_subscriptions.clear()
-        self._live_callbacks.clear()
-        self._live_id_aliases.clear()
-        self._held_notifications.clear()
+        try:
+            await self._cleanup()
+        finally:
+            # After the cleanup, so a live() that resumes during it is dropped too.
+            self._live_subscriptions.clear()
+            self._live_callbacks.clear()
+            self._live_id_aliases.clear()
+            self._held_notifications.clear()
 
     async def _cleanup(self) -> None:
         """Clean up connection resources."""
@@ -854,13 +862,13 @@ class WebSocketConnection(BaseSurrealConnection):
         """
         Stop a live query subscription.
 
-        The subscription is unregistered before the request is sent, so a live
-        query killed here is never re-created by a later reconnect, even if the
-        ``kill`` request itself fails (the socket dropped, a timeout, or the id
-        ended with a previous socket). Its callback is removed whether the
-        request succeeds or not: the error still reaches the caller, but
-        :attr:`live_queries` no longer lists the id and no notification reaches
-        the callback.
+        The subscription and its callback are removed before the request is
+        sent, so a live query killed here is never re-created by a later
+        reconnect, and no notification reaches the callback from then on,
+        including one that arrives while the ``kill`` request is in flight.
+        This holds even if the request itself fails (the socket dropped, a
+        timeout, or the id ended with a previous socket): the error still
+        reaches the caller, but :attr:`live_queries` no longer lists the id.
 
         Args:
             live_id: Live query UUID to stop: the current one, or the one it
@@ -868,10 +876,8 @@ class WebSocketConnection(BaseSurrealConnection):
         """
         live_id = self._current_live_id(live_id)
         self._unregister_live_subscription(live_id)
-        try:
-            await self.rpc("kill", [live_id])
-        finally:
-            self._live_callbacks.pop(live_id, None)
+        self._live_callbacks.pop(live_id, None)
+        await self.rpc("kill", [live_id])
 
     async def let(self, name: str, value: Any) -> None:
         """
