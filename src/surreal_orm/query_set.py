@@ -70,6 +70,27 @@ logger = logging.getLogger(__name__)
 _GROUPED_ELEMENT_LOOKUPS = frozenset({"any", "all"})
 
 
+def _cache_fingerprint(value: Any) -> Any:
+    """Turn a bound value into JSON data that tells apart every value the server would.
+
+    ``QueryCache.make_key()`` writes a value JSON cannot hold with ``str()``,
+    which reads ``"t:1"``, ``RecordId("t", "1")`` and ``RecordId("t", 1)`` the
+    same way, and ``Decimal("1")`` like ``"1"``. Here ``None``, ``bool``,
+    ``int``, ``float`` and ``str`` (exact types, which JSON already tells
+    apart) stay as they are; a list, tuple or dict becomes a list tagged with
+    its kind; anything else becomes ``["repr", <type>, repr(value)]``. A value
+    whose ``repr()`` holds its address only costs a cache miss.
+    """
+    if value is None or type(value) in (bool, int, float, str):
+        return value
+    if type(value) in (list, tuple):
+        return [type(value).__name__, [_cache_fingerprint(item) for item in value]]
+    if type(value) is dict:
+        return ["dict", [[_cache_fingerprint(k), _cache_fingerprint(v)] for k, v in value.items()]]
+    kind = type(value)
+    return ["repr", f"{kind.__module__}.{kind.__qualname__}", repr(value)]
+
+
 def _is_element_group(children: list[Q | tuple[str, str, Any]]) -> bool:
     """Whether ``children`` render to exactly one ``__any`` / ``__all`` leaf (through non-negated ``Q``s)."""
     rendered = [child for child in children if not isinstance(child, Q) or q_has_condition(child)]
@@ -1751,6 +1772,54 @@ class QuerySet(Generic[T]):
             return " ".join(prelude) + " " + query
         return query
 
+    def _prefetch_filter(self) -> tuple[str, dict[str, Any]]:
+        """
+        Render this QuerySet as the extra condition of a ``Prefetch`` query.
+
+        Shared by ``_execute_prefetch()``, which appends the condition to its
+        edge-table query, and by the cache key of :meth:`exec`, so a cached
+        read is keyed by exactly what its prefetch sends (#751).
+        ``_build_where_parts()`` starts its ``$_fN`` counter afresh on each
+        call, so rendering twice gives the same text and bindings.
+
+        Returns:
+            ``(" AND <conditions>", variables)``, or ``("", variables)`` when
+            the QuerySet has no filter. The variables are the compiled
+            ``$_fN`` bindings plus the variables declared with
+            ``.variables()``, as ``Subquery`` sends them: without them a
+            ``"$name"`` filter would reach the server unbound and compare
+            against ``NONE``. Declared names only (``_variables`` also holds
+            the bindings of earlier compiles), and a compiled ``$_fN`` binding
+            is never replaced.
+        """
+        parts, variables = self._build_where_parts()
+        for name in self._declared_variables:
+            variables.setdefault(name, self._variables[name])
+        extra_where = " AND " + " AND ".join(parts) if parts else ""
+        return extra_where, variables
+
+    def _prefetch_queryset_fingerprint(self) -> list[Any] | None:
+        """
+        The part of the cache key that covers ``Prefetch`` querysets (#751).
+
+        One item per ``prefetch_related()`` entry: ``None`` for a string or a
+        ``Prefetch`` without a queryset, otherwise the rendered condition, its
+        variables (through :func:`_cache_fingerprint`), and the queryset's
+        ordering, limit and offset. ``None`` overall when no entry has a
+        queryset, so those reads keep the key they always had.
+        """
+        items: list[Any] = []
+        for entry in self._prefetch_related:
+            qs = entry.queryset if isinstance(entry, Prefetch) else None
+            if qs is None:
+                items.append(None)
+                continue
+            extra_where, variables = qs._prefetch_filter()
+            items.append([extra_where, _cache_fingerprint(variables), qs._order_by, qs._limit, qs._offset])
+        if all(item is None for item in items):
+            return None
+        return items
+
     async def _execute_prefetch(
         self,
         instances: list[Any],
@@ -1817,20 +1886,9 @@ class QuerySet(Generic[T]):
 
             # If custom queryset has filters, append them as AND conditions.
             # Note: filters apply to the *edge* table fields.
-            extra_where = ""
             extra_vars: dict[str, Any] = {}
             if custom_qs is not None:
-                parts, fvars = custom_qs._build_where_parts()
-                if parts:
-                    extra_where = " AND " + " AND ".join(parts)
-                extra_vars = fvars
-                # Send the variables the custom QuerySet declared, as Subquery
-                # does, or a "$name" filter reaches the server unbound and
-                # compares against NONE. Declared names only (its _variables
-                # also hold the bindings of any earlier compile), and the
-                # compiled $_fN bindings are never replaced.
-                for name in custom_qs._declared_variables:
-                    extra_vars.setdefault(name, custom_qs._variables[name])
+                extra_where, extra_vars = custom_qs._prefetch_filter()
                 query = f"SELECT in, out.* FROM {relation_name} WHERE in IN [{id_list}]{extra_where};"
 
             sent = remove_quotes_for_variables(query)
@@ -2537,6 +2595,11 @@ class QuerySet(Generic[T]):
                 prefetch_fp = "|".join(parts)
 
             key_vars = {**self._variables, "_pfp": prefetch_fp} if prefetch_fp else self._variables
+            # A Prefetch queryset narrows what is attached, so two reads that
+            # differ only by it must not share an entry (#751).
+            prefetch_qs_fp = self._prefetch_queryset_fingerprint()
+            if prefetch_qs_fp is not None:
+                key_vars = {**key_vars, "_pfq": prefetch_qs_fp}
             # The same query on two databases must not share an entry (#297).
             cache_connection = QueryCache._connection_identity(self.model)
             cache_key = QueryCache.make_key(query, key_vars, self._model_table, connection=cache_connection)
