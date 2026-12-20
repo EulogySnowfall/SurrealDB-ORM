@@ -32,7 +32,7 @@
 
 | Branch | SurrealDB  | ORM Version | Status                                                     |
 | ------ | ---------- | ----------- | ---------------------------------------------------------- |
-| `main` | **4.0.1**  | 0.40.x      | Active development (SurrealDB 4.x)                         |
+| `main` | **4.0.2**  | 0.40.x      | Active development (SurrealDB 4.x)                         |
 | `v3`   | **3.3.5**  | 0.39.x      | SurrealDB 3.x — bug and security fixes only                |
 | `v2`   | **2.7.0**  | 0.21.x      | Ended at 0.21.62 — use [SurrealDB-ORM-lite][lite]          |
 
@@ -43,6 +43,30 @@ security fixes only, until SurrealDB-ORM-lite covers 3.x. The `v2` line (Surreal
 0.39.0; 0.21.62 is its last release.
 
 ---
+
+## What's New in 0.40.1
+
+**Patch release — review follow-ups, two contributed fixes and the SurrealDB 4.0.2 pin.** No new public API, floor
+unchanged (4.0); the same four fixes shipped on the 0.39.x line (`v3`) in 0.39.11 and 0.39.12:
+
+- **`HTTPConnection.import_database()`** (and `restore_database()`, the CLI `restore`) reports the server's `403` /
+  `401` for a large dump instead of a closed connection (`code=None`): it checks the import rights first with a
+  `POST /import` whose body is only `OPTION IMPORT;`, and does not send the dump when refused
+  ([#690](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/690), contributed by `txltedxgod` in #719).
+- **Auth:** `validate_token_local()`, `validate_token()` and `authenticate_token()` recognise the model's own records
+  when its table name needs escaping (`` `staff:1`:a ``)
+  ([#680](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/680), contributed by `txltedxgod` in #718).
+  `refresh_access_token()` says `Token refresh succeeded but the session record could not be read` when only the
+  `$auth` read failed ([#664](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/664)).
+- **Live queries:** a failed re-creation after a reconnect is logged as a `WARNING`, `kill()` drops the callback even
+  when its request fails, and `close()` forgets the connection's live subscriptions: after `close()` then `connect()`,
+  subscribe again ([#652](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/652)).
+- **Cache:** a `.cache()` read whose reply arrives after a write of its table no longer stores that reply
+  ([#664](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/664)).
+- **SurrealDB pin 4.0.2** ([#725](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/725)); the setup notebooks
+  name the v4.0.2 image.
+
+See [CHANGELOG.md](CHANGELOG.md) for the behaviour changes and the known limitations.
 
 ## What's New in 0.40.0
 
@@ -69,7 +93,8 @@ little new API; SurrealDB 3.x users stay on 0.39.x. Read
   `backend=None` render `BACKEND 'global://'`, as 4.x requires; `FileInfo.etag` reports the backend's entity tag
   ([#586](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/586)).
 - **`NamedTuple` values** are encoded as CBOR arrays and inlined as JSON arrays by `raw_query(inline_dicts=True)`,
-  instead of raising `TypeError` ([#661](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/661),
+  instead of raising `TypeError` (or silently changing the value when every field has a default)
+  ([#661](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/661),
   [#693](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/693); contributed by `txltedxgod`).
 - Server-side differences (BM25 scores, `[$]` on a non-array value, bearer keys to re-issue, element sub-fields,
   `TYPE RELATION` on a populated table) are listed in the upgrade guide and the CHANGELOG.
@@ -2325,7 +2350,7 @@ pip install surrealdb-orm
 pip install surrealdb-orm[cli]
 ```
 
-**Requirements:** Python 3.12+ (tested on 3.12 – 3.15) | SurrealDB 4.x (floor 4.0), tested against 4.0.1 (see [SurrealDB Compatibility](#surrealdb-compatibility) for older servers; SurrealDB 3.x: 0.39.x from the `v3` branch; SurrealDB 2.x: the `v2` line is unmaintained, use [SurrealDB-ORM-lite](https://github.com/EulogySnowfall/SurrealDB-ORM-lite))
+**Requirements:** Python 3.12+ (tested on 3.12 – 3.15) | SurrealDB 4.x (floor 4.0), tested against 4.0.2 (see [SurrealDB Compatibility](#surrealdb-compatibility) for older servers; SurrealDB 3.x: 0.39.x from the `v3` branch; SurrealDB 2.x: the `v2` line is unmaintained, use [SurrealDB-ORM-lite](https://github.com/EulogySnowfall/SurrealDB-ORM-lite))
 
 **Included:** `pydantic`, `httpx`, `aiohttp`, `cbor2` (CBOR is the default protocol for WebSocket)
 
@@ -2341,7 +2366,7 @@ pip install surrealdb-orm[cli]
 | **0.30.x – 0.31.x**   | 3.0 – 3.1     | —      | Superseded          |
 | **0.21.x**            | 2.6.x – 2.7.x | `v2`   | Unmaintained        |
 
-- **SurrealDB 4.x** — Use `surrealdb-orm >= 0.40.0` (this branch). Tested against SurrealDB **4.0.1**, and against 4.0.0 on the floor. Moving from 3.x: read [Upgrading to SurrealDB 4](docs/upgrading-to-surrealdb-4.md).
+- **SurrealDB 4.x** — Use `surrealdb-orm >= 0.40.0` (this branch). Tested against SurrealDB **4.0.2**, and against 4.0.0 on the floor. Moving from 3.x: read [Upgrading to SurrealDB 4](docs/upgrading-to-surrealdb-4.md).
 - **SurrealDB 3.2.x – 3.3.x** — Pin `surrealdb-orm<0.40` (0.39.x, released from the [`v3` branch](https://github.com/EulogySnowfall/SurrealDB-ORM/tree/v3), bug and security fixes only). Tested against SurrealDB **3.3.5**, and against 3.2.6 on the 3.2 floor line.
 - **SurrealDB 3.0 – 3.1** — Pin `surrealdb-orm<0.32`. 0.32.0 requires 3.2+ and is not tested against 3.1.x.
 - **SurrealDB 2.6.x – 2.7.x** — Use [SurrealDB-ORM-lite](https://github.com/EulogySnowfall/SurrealDB-ORM-lite). The [`v2` branch](https://github.com/EulogySnowfall/SurrealDB-ORM/tree/v2) (`surrealdb-orm 0.21.x`, tested against **2.7.0**) is no longer maintained from 0.39.0: 0.21.62 is its last release, and it receives no further fixes.
