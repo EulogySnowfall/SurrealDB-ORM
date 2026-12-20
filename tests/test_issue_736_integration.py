@@ -93,7 +93,7 @@ async def test_relating_a_new_record_drops_the_entry(i736_data: tuple[I736IntAut
 
     other = I736IntPost(id="p2", title="other")
     await other.save()  # drops the posts table, which the entry is indexed under
-    assert await _cached_titles() == ["before", "other"] or True  # the edge is not there yet
+    assert await _cached_titles() == ["before"]  # the edge is not there yet
     await author.relate(_EDGE, other)
 
     assert await _cached_titles() == ["before", "other"]
