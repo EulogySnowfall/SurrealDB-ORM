@@ -43,6 +43,27 @@ from 0.39.0; 0.21.62 is its last release.
 
 ---
 
+## What's New in 0.39.15
+
+**Patch release — two follow-ups on the `v3` line**
+([#757](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/757), port of `main`'s #751 shipped in 0.40.3, and
+[#753](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/753)). No new public API, SurrealDB pin unchanged (3.3.5):
+
+- **Cache:** a `.cache()` read with `prefetch_related(Prefetch(..., queryset=...))` is keyed by that queryset (its
+  filters and `.variables()` values, with their type). Two reads that differed only by the `Prefetch` queryset used to
+  share one entry, and the second got the related records of the first until the TTL ran out. A plain string prefetch
+  and a `Prefetch` without a queryset keep their key.
+- **Auth:** after a refresh the server accepted but whose session record could not be read,
+  `refresh_access_token()` says "The refresh token passed in is revoked; sign in again." (was "may already be
+  revoked"), as on `main`; a second refresh with that token is refused on SurrealDB 3.3.5 and 3.2.6.
+- **Behaviour change:** an affected cached read misses the cache once after the upgrade, and the two refresh error
+  messages changed text.
+- Still open on 0.39.x: the main query's own bound values are keyed through `str()` (`"t:1"` and `RecordId("t", "1")`
+  share an entry); `main` fixed it in 0.40.4, the port is tracked in
+  [#762](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/762).
+
+See [CHANGELOG.md](CHANGELOG.md) for the full notes and known limitations.
+
 ## What's New in 0.39.14
 
 **Patch release — the 0.39.11 review follow-ups on the `v3` line**
@@ -57,7 +78,7 @@ public API, SurrealDB pin unchanged (3.3.5):
   target tables, and one made while it runs keeps it from being stored; it used to keep the prefetched rows until the
   TTL. A read with a dangling edge is returned but no longer stored.
 - **Auth:** both session-read failures of `refresh_access_token()` after an accepted refresh end with the same hint
-  ("may already be revoked; sign in again").
+  ("may already be revoked; sign in again"; "is revoked; sign in again" from 0.39.15, as on `main`).
 - **Behaviour change:** more cache misses for prefetching reads, and the two refresh error messages changed text.
 
 See [CHANGELOG.md](CHANGELOG.md) for the full notes and known limitations.

@@ -1,6 +1,6 @@
 # SurrealDB-ORM - Development Context
 
-> Context document for Claude AI - Last updated: December 2026 (0.39.14)
+> Context document for Claude AI - Last updated: December 2026 (0.39.15)
 
 ## Project Vision
 
@@ -10,7 +10,7 @@
 
 ---
 
-## Current Version: 0.39.14 (Beta) — SurrealDB 3.2.x – 3.3.x (tested 3.3.5)
+## Current Version: 0.39.15 (Beta) — SurrealDB 3.2.x – 3.3.x (tested 3.3.5)
 
 ### Branch Strategy
 
@@ -24,6 +24,38 @@ SurrealDB 2.x users go to SurrealDB-ORM-lite. The permanent `v3` branch was
 cut from `main` at 0.39.9 and releases every 0.39.x from 0.39.10; `main`
 released 0.40.0 (SurrealDB 4.x) on 2026-12-16 and publishes 0.40.0 and later
 only.
+
+### What's New in 0.39.15
+
+Two follow-ups: #757 via #759 (port of `main`'s #754 / #751, 0.40.3;
+`surreal_orm/query_set.py`, `docs/orm.md`) and #753 via #760
+(`surreal_orm/auth/mixins.py`, tests). Pin unchanged (3.3.5). `v2`: not
+needed, the line ended at 0.21.62.
+
+- **`Prefetch` querysets in the cache key.** `QuerySet._prefetch_filter()`
+  (private, new) renders a `Prefetch` queryset's extra `WHERE` and its
+  variables for both `_execute_prefetch()` and the key, so the key covers
+  what the prefetch query sends. `_prefetch_queryset_fingerprint()` adds
+  `_pfq` (condition, variables through `_cache_fingerprint()`, `_order_by`,
+  `_limit`, `_offset`) only when an entry has a queryset: string prefetches
+  and bare `Prefetch` keep their key. Same code and test files as `main`'s
+  f3374f2; only the anchors differ (#750 placed the prefetch cache code
+  differently on `v3`).
+- **Refresh hint follows `main`:** `_REFRESH_LOST_HINT` is "The refresh
+  token passed in is revoked; sign in again." `main`'s #743 integration
+  tests are ported as `tests/test_issue_753_integration.py` (own `WITH
+  REFRESH` access, `I753` models): the second refresh with the token passed
+  in is refused on 3.3.5 and 3.2.6. The #736 integration test lost its
+  `... or True` assertion.
+- Release-doc corrections carried here: the `[0.39.14]` refresh-hint known
+  limitation marked resolved; README 0.39.14 and the 0.39.14 section below
+  point at the new wording.
+- **Open:** the main query's bindings are keyed through `str()` (`main`
+  fixed it in 0.40.4, #758; `v3` port tracked in #762); a dict in a
+  `Prefetch` queryset's variables is keyed in insertion order (#762 item 1);
+  `order_by()` / `limit()` / `offset()` on a `Prefetch` queryset are keyed
+  but not applied (#759 suggestion); `_record_table()` escaped tables under
+  JSON; a record id holding a `NamedTuple` is always copied (#722).
 
 ### What's New in 0.39.14
 
@@ -50,7 +82,8 @@ needed, the line ended at 0.21.62.
 - **Refresh hint:** `_REFRESH_LOST_HINT` ("may already be revoked; sign in
   again") ends both session-read failures. `main` says "is revoked", backed
   by a 4.0.2 integration test; no 3.x test checks it yet (review suggestion
-  on #750).
+  on #750; resolved in 0.39.15, #760: "is revoked", checked on 3.3.5 and
+  3.2.6).
 - Release-doc corrections carried here (#747): the 0.39.3 `NamedTuple`
   "Filed" sentence and the 0.39.13 "identical to `main`'s" wording in this
   file; the `[0.39.11]` `close()` / `kill()` known limitations and their
