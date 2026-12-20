@@ -6,6 +6,54 @@ and adheres to [SemVer](https://semver.org/) versioning.
 
 ---
 
+## [0.39.13] - 2026-12-19
+
+**Patch release — one `main` fix ported to the `v3` line.** #742 via #744
+(port of #689; `surreal_sdk/protocol/cbor.py` only), contributed by
+`txltedxgod` on `main` (#689, #661). No public API is added and no DDL
+changes. The SurrealDB pin is unchanged (tested against 3.3.5, supported
+range 3.2.x – 3.3.x).
+
+### Fixed
+
+- **A `NamedTuple` is encoded as a CBOR array**, like a plain tuple, as a
+  query parameter, in record content, nested in a dict, a list or a tuple,
+  and inside a `RecordId` id. `_preprocess_for_cbor()` and the record-id
+  walk rebuilt every tuple with `type(value)(converted)`, which hands all the
+  items to a `NamedTuple` as its first field: with required fields it raised
+  `TypeError` before any request, and when the later fields have defaults it
+  silently produced a different value. A `NamedTuple` now becomes a plain
+  `tuple` of its converted items, so `encode()` gives the bytes of the
+  equivalent plain tuple. The caller's `RecordId` is never modified (#742,
+  port of #689 / #661, contributed by `txltedxgod`). With the inlined-dict
+  half shipped in 0.39.10 (#693), every wire boundary of 0.39.x now handles a
+  `NamedTuple` as `main` does.
+
+### Changed
+
+- **Behaviour change:** a `NamedTuple` anywhere in a value is a plain tuple
+  on the wire, as on `main` (0.40.0). Plain `tuple`, `list`, `set`,
+  `frozenset` and other `tuple` subclasses are unchanged.
+
+### Documentation
+
+- The `NamedTuple` known limitations of `[0.39.3]`, `[0.39.10]`,
+  `[0.39.11]` and `[0.39.12]` are marked resolved.
+
+### Known limitations
+
+- A `RecordId` whose id holds a `NamedTuple` is always copied (the
+  `NamedTuple` becomes a plain tuple), even when nothing inside it needed
+  converting; the bytes are the same and the caller's object is not
+  modified, but the walk no longer returns such an id as is (review
+  suggestion on #689, same code on `main`, tracked in #722).
+- Under `protocol="json"`, the change-feed reader still counts each change of
+  a table whose name is escaped as its own unit (the `[0.39.12]` item).
+- The `[0.39.11]` known limitations on `close()` and `kill()` are still open
+  (#736).
+
+---
+
 ## [0.39.12] - 2026-12-19
 
 **Patch release — two `main` fixes ported to the `v3` line.** #734 via
@@ -89,7 +137,7 @@ against 3.3.5, supported range 3.2.x – 3.3.x).
   `None` for a delimited table, the `[0.39.5]` open item); it could read the
   table through `_record_reference_table()` now (review suggestion on #738).
 - Binding a `NamedTuple` through the CBOR encoder still raises `TypeError` on
-  0.39.x (#661 via #689 is on `main` only).
+  0.39.x (#661 via #689 is on `main` only). Resolved in 0.39.13 (#742).
 - The `[0.39.11]` known limitations on `close()` and `kill()` are still open
   (#736).
 
@@ -193,7 +241,7 @@ unchanged (tested against 3.3.5, supported range 3.2.x – 3.3.x).
   `import_database()` upload, still reported as a closed connection (#690
   via #719, port tracked in #734). Both resolved in 0.39.12. Binding a
   `NamedTuple` through the CBOR encoder still raises `TypeError` on 0.39.x
-  (#661 via #689 is on `main` only).
+  (#661 via #689 is on `main` only); resolved in 0.39.13 (#742).
 
 ---
 
@@ -247,7 +295,7 @@ The SurrealDB pin is unchanged (tested against 3.3.5, supported range
 
 - Binding a `NamedTuple` as a query parameter or in record content (the CBOR
   encoder) still raises `TypeError` on 0.39.x: the fix for that path (#661
-  via #689) is on `main` only so far.
+  via #689) is on `main` only so far. Resolved in 0.39.13 (#742).
 
 ---
 
@@ -883,8 +931,8 @@ The SurrealDB pin is unchanged (tested against 3.3.5, supported range
   yet (review suggestion on #659). Encoding a `NamedTuple` value fails locally
   with `TypeError`, as a plain value before this release and now also inside a
   record id when something in it is converted (#661). The docstring half is
-  resolved in 0.39.11 (#727); the `NamedTuple` half is fixed on `main` only
-  (#689).
+  resolved in 0.39.11 (#727); the `NamedTuple` half is resolved in 0.39.13
+  (#742, port of #689).
 - Two of the 0.38.5 known limitations are resolved: the `date` inside a
   `RecordId` key and the 64-bit range check skipping `RecordId` keys and dict
   keys. The third, the signed 64-bit wrap on SurrealDB 3.x, remains (#657).

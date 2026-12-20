@@ -1797,7 +1797,7 @@ wheels = [
 
 [[package]]
 name = "surrealdb-orm"
-version = "0.39.12"
+version = "0.39.13"
 source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },
