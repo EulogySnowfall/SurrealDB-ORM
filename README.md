@@ -53,9 +53,9 @@ public API, SurrealDB pin unchanged (3.3.5):
   socket cleanup (for example under `asyncio.wait_for()`) or the cleanup raises, so a later `connect()` and a drop no
   longer re-create them; `kill()` removes the callback before sending its request, so a notification arriving while
   the request is in flight is no longer dispatched (`LiveQuery.unsubscribe()` and `LiveSelectStream.stop()` too).
-- **Cache:** a `.cache()` read with `prefetch_related()` is also dropped by a write to the prefetched edge and target
-  tables, before or while it runs; it used to keep the prefetched rows until the TTL. A read with a dangling edge is
-  returned but no longer stored.
+- **Cache:** a `.cache()` read with `prefetch_related()` is also dropped by a later write to the prefetched edge and
+  target tables, and one made while it runs keeps it from being stored; it used to keep the prefetched rows until the
+  TTL. A read with a dangling edge is returned but no longer stored.
 - **Auth:** both session-read failures of `refresh_access_token()` after an accepted refresh end with the same hint
   ("may already be revoked; sign in again").
 - **Behaviour change:** more cache misses for prefetching reads, and the two refresh error messages changed text.
