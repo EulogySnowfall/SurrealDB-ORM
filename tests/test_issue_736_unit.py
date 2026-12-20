@@ -306,9 +306,10 @@ def _is_prefetch(sql: str) -> bool:
 class _Db:
     """A client answering the author read and the ``i736_wrote`` prefetch; either reply can be held."""
 
-    def __init__(self, *, target_id: Any = None, hold: str | None = None) -> None:
+    def __init__(self, *, target_id: Any = None, hold: str | None = None, dangling: bool = False) -> None:
         self.title = "before"
         self.target_id = target_id if target_id is not None else RecordId(table=_POSTS, id="p1")
+        self.dangling = dangling
         self.hold = hold
         self.sent = asyncio.Event()
         self.release = asyncio.Event()
@@ -320,7 +321,8 @@ class _Db:
     async def _query(self, sql: str, *args: Any, **kwargs: Any) -> QueryResponse:
         if _is_prefetch(sql):
             self.prefetches += 1
-            rows = [{"in": RecordId(table=_AUTHORS, id="a"), "out": {"id": self.target_id, "title": self.title}}]
+            out = None if self.dangling else {"id": self.target_id, "title": self.title}
+            rows = [{"in": RecordId(table=_AUTHORS, id="a"), "out": out}]
             stage = "prefetch"
         else:
             self.reads += 1
@@ -409,6 +411,29 @@ class TestI736PrefetchedTablesInTheCache:
             QueryCache._invalidate_table("i736_unrelated")
             assert await _titles() == ["before"]
             assert db.reads == 1
+
+    @pytest.mark.parametrize(
+        "how",
+        ["dangling_edge", "unreadable_string_id"],
+    )
+    async def test_an_untold_target_table_is_never_cached(self, how: str) -> None:
+        """A prefetched record whose table cannot be told leaves the read uncached (#746 on main)."""
+        db = _Db(dangling=True) if how == "dangling_edge" else _Db(target_id="not a record reference")
+        with patch.object(SurrealDBConnectionManager, "get_client", AsyncMock(return_value=db.client)):
+            qs = I736Author.objects().prefetch_related(Prefetch(_EDGE, to_attr="posts")).cache(ttl=60)
+            authors = await qs.exec()
+            # The rows are still attached as before: only the cache decision changes.
+            assert len(authors[0].posts) == 1  # type: ignore[attr-defined]
+            assert QueryCache.stats()["entries"] == 0
+
+            await qs.exec()
+            assert db.reads == 2
+
+            # The reviewer's scenario: the target is created, then its table
+            # dropped; the next read must query the database.
+            QueryCache.invalidate(I736Post)
+            await qs.exec()
+            assert db.reads == 3
 
     def test_set_indexes_the_entry_under_every_generation_table(self) -> None:
         captured = QueryCache._capture_generations(_AUTHORS, _POSTS)

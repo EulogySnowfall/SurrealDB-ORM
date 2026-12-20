@@ -1754,7 +1754,7 @@ class QuerySet(Generic[T]):
     async def _execute_prefetch(
         self,
         instances: list[Any],
-    ) -> set[str]:
+    ) -> set[str] | None:
         """
         Batch-fetch related objects for a list of parent instances.
 
@@ -1768,10 +1768,12 @@ class QuerySet(Generic[T]):
         Returns:
             The tables the attached rows were read from: each edge table
             queried and the table of each related record returned. A cached
-            read indexes its entry under them (see :meth:`exec`). A related
-            record that does not exist (``out`` is ``NONE``) names no table.
+            read indexes its entry under them (see :meth:`exec`). ``None``
+            when the table of one prefetched record cannot be told (a related
+            record that does not exist, whose ``out`` is ``NONE``, or an id
+            that cannot be read): such a read is not cached.
         """
-        tables: set[str] = set()
+        tables: set[str] | None = set()
         if not instances:
             return tables
 
@@ -1832,7 +1834,8 @@ class QuerySet(Generic[T]):
                 query = f"SELECT in, out.* FROM {relation_name} WHERE in IN [{id_list}]{extra_where};"
 
             sent = remove_quotes_for_variables(query)
-            tables.add(relation_name)
+            if tables is not None:
+                tables.add(relation_name)
             result = await client.query(sent, extra_vars)
             if custom_qs is not None:
                 custom_qs._check_statement_errors(result, sent)
@@ -1840,10 +1843,16 @@ class QuerySet(Generic[T]):
             # Group results by source (the 'in' field)
             grouped: dict[str, list[dict[str, Any]]] = {}
             for record in result.all_records or []:
-                if isinstance(record, dict):
-                    target_table = _record_table(record.get("out"))
-                    if target_table is not None:
+                if tables is not None:
+                    # A row whose related record names no table (a non-dict
+                    # row included) leaves the read unable to name every
+                    # table it depends on: it is then never cached.
+                    target_table = _record_table(record.get("out")) if isinstance(record, dict) else None
+                    if target_table is None:
+                        tables = None
+                    else:
                         tables.add(target_table)
+                if isinstance(record, dict):
                     in_ref = record.get("in", "")
                     if hasattr(in_ref, "__str__"):
                         in_ref = str(in_ref)
@@ -2591,13 +2600,18 @@ class QuerySet(Generic[T]):
                         inst._attach_value(k, v)
 
         # ── Prefetch related ─────────────────────────────────────────────
-        prefetched_tables: set[str] = set()
+        prefetched_tables: set[str] | None = set()
         if self._prefetch_related and isinstance(parsed, list):
             prefetched_tables = await self._execute_prefetch(parsed)
 
         # ── Cache: store result (after prefetch, so hits include prefetched data)
         if cache_key is not None:
             from .cache import QueryCache
+
+            if prefetched_tables is None:
+                # A prefetched record whose table cannot be told: no write
+                # could drop the entry, so it is not stored.
+                return parsed  # type: ignore[return-value]
 
             if prefetched_tables and cache_generations is not None:
                 # Indexed under each prefetched table too: a write to one of

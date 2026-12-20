@@ -37,8 +37,7 @@ A read with ``prefetch_related()`` stores the prefetched rows with its own, so
 its entry is also indexed under each prefetched table: the edge table and the
 tables of the related records it read.  A drop of any of them removes the
 entry, and one made while the read is in flight stops it from being stored.
-A related record the edge points to but that did not exist when it was read
-names no table, so creating it later is only seen through the TTL.
+A prefetched record whose table cannot be told is never cached.
 
 A write the server rejects (the method raises) may leave the entries in place;
 a write that succeeds always drops them.  Anything else that writes behind the
