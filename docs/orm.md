@@ -929,7 +929,9 @@ A cached read with `prefetch_related()` also holds the prefetched records, so it
 the model's table, each edge table it prefetched from, and the table of each record those edges point to. A write
 to any of them drops the entry (saving a prefetched record, or `relate()` on the edge table, is seen by the next
 read), and a drop of any of them while the read is in flight keeps it from being stored. A prefetched record whose
-table cannot be told (an edge whose target no longer exists) is never cached.
+table cannot be told (an edge whose target no longer exists) is never cached. The entry is keyed by its prefetches
+too: two reads that differ only by a `Prefetch(..., queryset=...)` (its filters, its `.variables()` values, its
+ordering, limit or offset) get separate entries.
 
 A write the server rejects (the method raises) may leave the entries in place. Writes the ORM does not see are not
 tracked: after `raw_query()`, `call_function()`, a `DEFINE EVENT` or a write from another process, call
