@@ -456,7 +456,7 @@ class I736RefreshUser(AuthenticatedUserMixin, BaseSurrealModel):
     password: Encrypted
 
 
-_HINT = "The refresh token passed in may already be revoked; sign in again."
+_HINT = "The refresh token passed in is revoked; sign in again."
 
 
 class TestI736RefreshSessionReadMessages:
