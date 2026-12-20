@@ -2594,7 +2594,13 @@ class QuerySet(Generic[T]):
                         parts.append(str(p))
                 prefetch_fp = "|".join(parts)
 
-            key_vars = {**self._variables, "_pfp": prefetch_fp} if prefetch_fp else self._variables
+            # make_key() writes a value JSON cannot hold with str(), which
+            # reads "t:1" and RecordId("t", "1") (or Decimal("1") and "1")
+            # the same way, so the bindings go through _cache_fingerprint()
+            # one by one: the names stay keys and are still sorted (#756).
+            key_vars: dict[str, Any] = {name: _cache_fingerprint(value) for name, value in self._variables.items()}
+            if prefetch_fp:
+                key_vars["_pfp"] = prefetch_fp
             # A Prefetch queryset narrows what is attached, so two reads that
             # differ only by it must not share an entry (#751).
             prefetch_qs_fp = self._prefetch_queryset_fingerprint()
