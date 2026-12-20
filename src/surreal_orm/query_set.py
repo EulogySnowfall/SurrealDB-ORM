@@ -59,6 +59,7 @@ if TYPE_CHECKING:
 import logging
 
 from surreal_sdk.protocol.cbor import RecordId
+from surreal_sdk.utils import _record_reference_table
 
 from .model_base import SurrealDbError, _raise_on_statement_error, _to_file_ref, _to_record_link
 
@@ -78,6 +79,24 @@ def _is_element_group(children: list[Q | tuple[str, str, Any]]) -> bool:
     if isinstance(child, Q):
         return not child.negated and _is_element_group(child.children)
     return child[1] in _GROUPED_ELEMENT_LOOKUPS
+
+
+def _record_table(node: Any) -> str | None:
+    """The table of the record in a prefetch reply's ``out`` (``out.*``), or ``None``.
+
+    ``out.*`` is the related record (a dict with its ``id``) or ``NONE`` when
+    the record does not exist. The ``id`` is a ``RecordId`` under CBOR and a
+    ``table:id`` string under ``protocol="json"``, whose table is read back as
+    SurrealQL reads it (``_record_reference_table()``, any ID shape).
+    """
+    if not isinstance(node, dict):
+        return None
+    record_id = node.get("id")
+    if isinstance(record_id, RecordId):
+        return record_id.table
+    if isinstance(record_id, str):
+        return _record_reference_table(record_id)
+    return None
 
 
 T = TypeVar("T", bound="BaseSurrealModel")
@@ -1735,7 +1754,7 @@ class QuerySet(Generic[T]):
     async def _execute_prefetch(
         self,
         instances: list[Any],
-    ) -> None:
+    ) -> set[str]:
         """
         Batch-fetch related objects for a list of parent instances.
 
@@ -1745,9 +1764,16 @@ class QuerySet(Generic[T]):
 
         Args:
             instances: The parent model instances returned by the main query.
+
+        Returns:
+            The tables the attached rows were read from: each edge table
+            queried and the table of each related record returned. A cached
+            read indexes its entry under them (see :meth:`exec`). A related
+            record that does not exist (``out`` is ``NONE``) names no table.
         """
+        tables: set[str] = set()
         if not instances:
-            return
+            return tables
 
         client = await SurrealDBConnectionManager.get_client(self.model.get_connection_name())
 
@@ -1806,6 +1832,7 @@ class QuerySet(Generic[T]):
                 query = f"SELECT in, out.* FROM {relation_name} WHERE in IN [{id_list}]{extra_where};"
 
             sent = remove_quotes_for_variables(query)
+            tables.add(relation_name)
             result = await client.query(sent, extra_vars)
             if custom_qs is not None:
                 custom_qs._check_statement_errors(result, sent)
@@ -1814,6 +1841,9 @@ class QuerySet(Generic[T]):
             grouped: dict[str, list[dict[str, Any]]] = {}
             for record in result.all_records or []:
                 if isinstance(record, dict):
+                    target_table = _record_table(record.get("out"))
+                    if target_table is not None:
+                        tables.add(target_table)
                     in_ref = record.get("in", "")
                     if hasattr(in_ref, "__str__"):
                         in_ref = str(in_ref)
@@ -1829,6 +1859,7 @@ class QuerySet(Generic[T]):
                     thing = format_thing(self._model_table, sid) if sid else ""
                     related = grouped.get(thing, [])
                     inst._attach_value(to_attr, related)
+        return tables
 
     def _coerce_filter_value(
         self,
@@ -2480,6 +2511,7 @@ class QuerySet(Generic[T]):
         cache_key: str | None = None
         cache_connection: ConnectionIdentity | None = None
         cache_generations: dict[str, int] | None = None
+        cache_clock = 0
         if self._cache_ttl is not None:
             from .cache import QueryCache
 
@@ -2503,6 +2535,10 @@ class QuerySet(Generic[T]):
             # while the query is in flight moves the generation, and set()
             # then refuses the reply, which may predate the write.
             cache_generations = QueryCache._capture_generations(self._model_table)
+            # The prefetched tables are known only from the prefetch replies
+            # (the related records' tables): their generations are checked
+            # against the clock read now, with the main table's (#736).
+            cache_clock = QueryCache._current_generation()
             cached = QueryCache.get(cache_key)
             if cached is not None:
                 return cached  # type: ignore[no-any-return]
@@ -2555,12 +2591,19 @@ class QuerySet(Generic[T]):
                         inst._attach_value(k, v)
 
         # ── Prefetch related ─────────────────────────────────────────────
+        prefetched_tables: set[str] = set()
         if self._prefetch_related and isinstance(parsed, list):
-            await self._execute_prefetch(parsed)
+            prefetched_tables = await self._execute_prefetch(parsed)
 
         # ── Cache: store result (after prefetch, so hits include prefetched data)
         if cache_key is not None:
             from .cache import QueryCache
+
+            if prefetched_tables and cache_generations is not None:
+                # Indexed under each prefetched table too: a write to one of
+                # them drops the entry, and a drop since cache_clock refuses it.
+                extra = prefetched_tables - cache_generations.keys()
+                cache_generations.update(QueryCache._capture_generations_since(cache_clock, *sorted(extra)))
 
             QueryCache.set(
                 cache_key,

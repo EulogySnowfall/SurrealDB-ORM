@@ -33,6 +33,13 @@ sending its query, and ``set()`` refuses an entry whose generation moved in
 between.  The read still returns the reply it got; the next read queries the
 database.
 
+A read with ``prefetch_related()`` stores the prefetched rows with its own, so
+its entry is also indexed under each prefetched table: the edge table and the
+tables of the related records it read.  A drop of any of them removes the
+entry, and one made while the read is in flight stops it from being stored.
+A related record the edge points to but that did not exist when it was read
+names no table, so creating it later is only seen through the TTL.
+
 A write the server rejects (the method raises) may leave the entries in place;
 a write that succeeds always drops them.  Anything else that writes behind the
 ORM's back — ``raw_query()``, ``call_function()``, a ``DEFINE EVENT``, another
@@ -94,6 +101,9 @@ class _CacheEntry:
     table: str
     expires_at: float
     location: _Location = _NO_LOCATION
+    # Other tables the entry is indexed under (a prefetching read's edge and
+    # target tables): a drop of any of them removes it.
+    other_tables: tuple[str, ...] = ()
 
 
 class QueryCache:
@@ -228,11 +238,13 @@ class QueryCache:
                 of the table, whatever identity it was stored with.  Should be
                 the identity passed to ``make_key``.
             generations: The table generations captured with
-                ``_capture_generations()`` before the query was sent.  When
-                any of them has moved since (a write or ``invalidate()``
-                dropped that table while the query was in flight), nothing is
-                stored: the result may predate the write.  Omitted, the result
-                is stored unconditionally.
+                ``_capture_generations()`` (or ``_capture_generations_since()``)
+                before the query was sent.  When any of them has moved since (a
+                write or ``invalidate()`` dropped that table while the query was
+                in flight), nothing is stored: the result may predate the
+                write.  The entry is indexed under each of these tables as well
+                as *table*, so a later drop of any of them removes it.
+                Omitted, the result is stored unconditionally.
         """
         # The invalidation handlers must be in place before anything is cached,
         # whether or not configure() was ever called.
@@ -251,13 +263,16 @@ class QueryCache:
 
         location = _location_of(connection)
         expires_at = time.monotonic() + (ttl if ttl is not None else cls._default_ttl)
+        other_tables = tuple(t for t in (generations or {}) if t != table)
         cls._cache[key] = _CacheEntry(
             data=copy.deepcopy(data),
             table=table,
             expires_at=expires_at,
             location=location,
+            other_tables=other_tables,
         )
-        cls._table_keys.setdefault((location, table), set()).add(key)
+        for indexed in (table, *other_tables):
+            cls._table_keys.setdefault((location, indexed), set()).add(key)
 
     @classmethod
     def invalidate(cls, model: Any) -> int:
@@ -333,6 +348,29 @@ class QueryCache:
         return {table: max(cls._table_generations.get(table, 0), cls._cleared_at) for table in tables}
 
     @classmethod
+    def _current_generation(cls) -> int:
+        """Return the generation clock now, for ``_capture_generations_since()``.
+
+        A read that learns which tables it depends on only from its replies
+        (the related records of a prefetch) calls this before sending its first
+        query.
+        """
+        return cls._generation_clock
+
+    @classmethod
+    def _capture_generations_since(cls, clock: int, *tables: str) -> dict[str, int]:
+        """Return generations for *tables* that ``set()`` refuses if one was dropped after *clock*.
+
+        *clock* comes from ``_current_generation()``.  A generation is the clock
+        value of the table's last drop, so a table not dropped since then has a
+        generation at or below *clock* and is returned as it is now; one
+        dropped since then is returned as *clock*, which no longer matches.
+        Equivalent to having called ``_capture_generations(*tables)`` when
+        *clock* was read.
+        """
+        return {table: min(generation, clock) for table, generation in cls._capture_generations(*tables).items()}
+
+    @classmethod
     def _invalidate_table(cls, table: str) -> int:
         """Remove every cached entry of *table*, on every connection.
 
@@ -376,19 +414,22 @@ class QueryCache:
     def _drop_bucket(cls, bucket: tuple[_Location, str]) -> int:
         keys = cls._table_keys.pop(bucket, set())
         for key in keys:
-            cls._cache.pop(key, None)
+            # Through _remove_key(): an entry indexed under several tables
+            # leaves their buckets too.
+            cls._remove_key(key)
         return len(keys)
 
     @classmethod
     def _remove_key(cls, key: str) -> None:
         entry = cls._cache.pop(key, None)
         if entry is not None:
-            bucket = (entry.location, entry.table)
-            table_keys = cls._table_keys.get(bucket)
-            if table_keys is not None:
-                table_keys.discard(key)
-                if not table_keys:
-                    cls._table_keys.pop(bucket, None)
+            for table in (entry.table, *entry.other_tables):
+                bucket = (entry.location, table)
+                table_keys = cls._table_keys.get(bucket)
+                if table_keys is not None:
+                    table_keys.discard(key)
+                    if not table_keys:
+                        cls._table_keys.pop(bucket, None)
 
     @classmethod
     def _evict_oldest(cls) -> None:

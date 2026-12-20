@@ -912,6 +912,11 @@ A cached read whose reply arrives after one of these drops (the read was sent be
 back after it) returns that reply but does not store it: the next read queries the database. The same holds for
 `QueryCache.invalidate()` and `QueryCache.clear()` called while a read is in flight.
 
+A cached read with `prefetch_related()` stores the prefetched rows too, so it follows the prefetched tables as well:
+the edge table and the table of each related record it read. A write to one of them drops the entry, and one made
+while the read is in flight keeps it from being stored. An edge pointing to a record that did not exist at the read
+names no table: creating that record later is seen only once the TTL runs out.
+
 A write the server rejects (the method raises) may leave the entries in place. Writes the ORM does not see are not
 tracked: after `raw_query()`, `call_function()`, a `DEFINE EVENT` or a write from another process, call
 `QueryCache.invalidate(Model)` yourself, or rely on the TTL.
