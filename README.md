@@ -44,6 +44,18 @@ security fixes only, until SurrealDB-ORM-lite covers 3.x. The `v2` line (Surreal
 
 ---
 
+## What's New in 0.40.3
+
+**Patch release — the `Prefetch` cache key** ([#751](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/751)).
+No new public API, pin (4.0.2) and floor (4.0) unchanged:
+
+- **Cache:** a `.cache()` read with `prefetch_related()` is keyed by its `Prefetch` querysets too (filters,
+  `.variables()` values, ordering, limit, offset), so two cached reads that differ only by a
+  `Prefetch(..., queryset=...)` no longer share one entry and return each other's related records. A plain string
+  prefetch or a `Prefetch` without a queryset keeps the key it had.
+
+See [CHANGELOG.md](CHANGELOG.md) for the known limitations.
+
 ## What's New in 0.40.2
 
 **Patch release — the 0.40.1 review follow-ups** ([#743](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/743)).

@@ -84,7 +84,7 @@ from .types import (
 )
 from .utils import find_param_references, substitute_params
 
-__version__ = "0.40.2"
+__version__ = "0.40.3"
 __all__ = [
     # Connections
     "BaseSurrealConnection",

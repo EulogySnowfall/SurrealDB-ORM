@@ -1,6 +1,6 @@
 # SurrealDB-ORM - Development Context
 
-> Context document for Claude AI - Last updated: December 2026 (0.40.2)
+> Context document for Claude AI - Last updated: December 2026 (0.40.3)
 
 ## Project Vision
 
@@ -10,7 +10,7 @@
 
 ---
 
-## Current Version: 0.40.2 (Beta) — SurrealDB 4.x, floor 4.0 (tested 4.0.2)
+## Current Version: 0.40.3 (Beta) — SurrealDB 4.x, floor 4.0 (tested 4.0.2)
 
 ### Branch Strategy
 
@@ -23,6 +23,34 @@
 SurrealDB 2.x users go to SurrealDB-ORM-lite. The 0.39.x series ships from
 the permanent `v3` branch from 0.39.10; `main` publishes 0.40.0 and later
 only (its `publish.yml` refuses `v0.39*` tags, #702).
+
+### What's New in 0.40.3
+
+One fix, #751 via #754 (`query_set.py`; `docs/orm.md`). Pin unchanged
+(4.0.2), floor 4.0. `v2`: n/a (ended); `v3` has the same code, port to
+follow there. #716 moves to 0.40.4.
+
+- **A cached prefetching read is keyed by its `Prefetch` querysets.** The
+  `_pfp` part held only `relation_name:to_attr`, so two reads differing only
+  by `Prefetch(..., queryset=...)` shared an entry. `_prefetch_filter()` is
+  now the single renderer of a `Prefetch` queryset's extra condition and
+  variables, used by `_execute_prefetch()` and by the key, so the key cannot
+  drift from what is sent. `_prefetch_queryset_fingerprint()` adds, under
+  `_pfq` and only when an entry has a queryset, the condition, the variables,
+  `_order_by`, `_limit` and `_offset` (`_execute_prefetch()` does not apply
+  the last three; over-separating only costs a re-query). A string prefetch
+  or a `Prefetch` without a queryset keeps its exact pre-fix key.
+- **`_cache_fingerprint()`** tags containers by kind and writes any non-JSON
+  value as its type and `repr()`: `make_key()`'s `default=str` reads `"t:1"`,
+  `RecordId("t", "1")` and `RecordId("t", 1)` alike. `_pfq` cannot collide
+  with a user binding (`.variables()` refuses names starting with `_`).
+- Release-doc corrections carried here (#749): the `[0.40.1]` and `[0.40.2]`
+  #716 forecasts name 0.40.4; the 0.39.3 section below marks the
+  `NamedTuple` `TypeError` resolved (0.40.0, #689).
+- **Still open:** the main query's own bindings still go to `make_key()`
+  through `default=str` (review suggestion on #754; routing them through
+  `_cache_fingerprint()` changes every existing key); #741 item 5, #671,
+  #716 (0.40.4).
 
 ### What's New in 0.40.2
 
@@ -55,7 +83,7 @@ the 0.40.1 review follow-ups (#741 items 1-4). Pin unchanged (4.0.2), floor
   too (0.39.11 / 0.39.12), and the `[0.40.1]` intro links the `v3`
   CHANGELOG.
 - **Still open:** #741 item 5 (notebook images not tied to the pin), #671
-  (JSON change-feed units), #716 (3.x-era workarounds, 0.40.3).
+  (JSON change-feed units), #716 (3.x-era workarounds, 0.40.4).
 
 ### What's New in 0.40.1
 
@@ -139,7 +167,7 @@ and #660), plus two `NamedTuple` fixes contributed by `txltedxgod` (#661 via
   `migrations` not read (#712); populated SCHEMALESS → SCHEMAFULL (#711) and
   `TYPE RELATION` (#714); bucket levels (#715, 0.46.0); 3.x-era workarounds
   such as the `Subquery` `LET` prelude (#147 XPASSes on 4.0.x), removal
-  planned for 0.40.3 (#716).
+  planned for 0.40.4 (#716).
 - Release-doc corrections carried here: `[0.39.9]` #402 bullet names the
   change-feed reader (#692 item 9); `[0.39.10]` (released from `v3`) is
   copied into `main`'s CHANGELOG with the `v3` release-chain checks and the
@@ -386,7 +414,8 @@ and #612 via #659 (`surreal_sdk/protocol/cbor.py`). Pin unchanged (3.3.5).
   first (#653); the sign-up warning's `signup_fields` hint is a dead end for
   a read-only field (#658); the `encode()` docstring does not say a `date`
   dict key keeps tag 1004 (#659). Filed: notebook 15's USER model now warns
-  (#660), a `NamedTuple` value fails with `TypeError` (#661).
+  (#660), a `NamedTuple` value fails with `TypeError` (#661; resolved in
+  0.40.0, #689).
 - Release-docs correction carried here: `[0.34.17]` "unique identifier"
   sentence (#357 item 4).
 
