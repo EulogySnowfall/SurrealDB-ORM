@@ -18,8 +18,9 @@ from surreal_sdk.utils import _record_reference_table
 from .result import AuthResult
 
 # Both session-read failures after an accepted refresh token end with this: the
-# new pair is lost, and the token passed in may have been rotated away (#736).
-_REFRESH_LOST_HINT = "The refresh token passed in may already be revoked; sign in again."
+# new pair is lost, and the server has rotated the token passed in away (a
+# second refresh with it is refused on 3.2.6 and 3.3.5, #736, #753).
+_REFRESH_LOST_HINT = "The refresh token passed in is revoked; sign in again."
 
 if TYPE_CHECKING:
     from surreal_sdk import HTTPConnection
@@ -986,8 +987,8 @@ class AuthenticatedUserMixin:
                 be read after the server accepted it (``Token refresh
                 succeeded but the session record could not be read: ...`` or
                 ``... ($auth is empty)``).  In the second case the new pair is
-                lost and the refresh token passed in may already be revoked
-                (rotation): sign in again.
+                lost and the refresh token passed in is revoked (rotation):
+                sign in again.
             DoesNotExist: If the session record no longer exists.
 
         Example:
@@ -1036,10 +1037,11 @@ class AuthenticatedUserMixin:
             except (SurrealDBError, AuthenticationError, QueryError) as e:
                 raise SurrealDbError(f"Token refresh failed: {e}") from e
 
-            # The server has accepted the refresh token from here on and may
-            # have rotated it (the one passed in revoked), so a failure to read
-            # $auth must not be reported as a failed refresh: a retry with it
-            # may not succeed. Both failures below give the same hint.
+            # The server has accepted the refresh token from here on and has
+            # rotated it: the one passed in is revoked (a second refresh with
+            # it is refused), so a failure to read $auth must not be reported
+            # as a failed refresh: a retry with it cannot succeed. Both
+            # failures below give the same hint.
             try:
                 # Read $auth while the ephemeral session is still open.
                 session_record = await cls._read_session_record(client)
