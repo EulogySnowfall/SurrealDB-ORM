@@ -44,6 +44,20 @@ security fixes only, until SurrealDB-ORM-lite covers 3.x. The `v2` line (Surreal
 
 ---
 
+## What's New in 0.40.2
+
+**Patch release — the 0.40.1 review follow-ups** ([#743](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/743)).
+No new public API, pin (4.0.2) and floor (4.0) unchanged:
+
+- **Live queries:** `WebSocketConnection.close()` forgets the live subscriptions even when it is cancelled or its
+  cleanup raises, and `kill()` removes the callback before sending its request, so no notification reaches it while
+  the request is in flight.
+- **Cache:** a `.cache()` read with `prefetch_related()` is tied to every table it read (model, edge and target
+  tables): a write to any of them drops the entry, so prefetched rows no longer stay stale until the TTL.
+- **Auth:** both session-read failures after an accepted `refresh_access_token()` say to sign in again.
+
+See [CHANGELOG.md](CHANGELOG.md) for the behaviour changes and the known limitations.
+
 ## What's New in 0.40.1
 
 **Patch release — review follow-ups, two contributed fixes and the SurrealDB 4.0.2 pin.** No new public API, floor

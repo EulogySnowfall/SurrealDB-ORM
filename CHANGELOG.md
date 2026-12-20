@@ -6,6 +6,94 @@ and adheres to [SemVer](https://semver.org/) versioning.
 
 ---
 
+## [0.40.2] - 2026-12-19
+
+**Patch release — the 0.40.1 review follow-ups.** One fix PR, #743 via #746
+(`surreal_sdk/connection/websocket.py`, `surreal_orm/cache.py`,
+`query_set.py`, `auth/mixins.py`; `docs/sdk.md`, `docs/orm.md`), closing the
+live-query, cache and refresh-message known limitations of `[0.40.1]`. No
+public API is added and no DDL changes. Pin unchanged (4.0.2), floor
+unchanged (4.0). The 3.x half of the same follow-ups is tracked on `v3` by
+#736.
+
+### Fixed
+
+- **`WebSocketConnection.close()` drops the live state on every exit.** The
+  subscriptions, callbacks, first-id aliases and held notifications are
+  cleared in a `finally` around the socket cleanup. Before, a `close()`
+  cancelled while it waited on the reader task, the reconnect task or the
+  socket close (for example under `asyncio.wait_for()`), or one whose cleanup
+  raised, kept them, so a later `connect()` and a drop re-created the live
+  queries registered before the close (#743 via #746).
+- **`WebSocketConnection.kill()` removes the callback before sending the
+  `kill` request.** A notification that arrives while the request is in
+  flight is no longer delivered. `LiveQuery.unsubscribe()` and
+  `LiveSelectStream.stop()` go through `kill()` and behave the same (#743 via
+  #746).
+- **A `.cache()` read with `prefetch_related()` is tied to every table it
+  read**: the model's table, each prefetched edge table and the table of each
+  prefetched record. A write to any of them drops the entry, and a drop of
+  any of them while the read is in flight keeps the reply from being stored
+  (the read still returns it). Before, only the model's table was tracked, so
+  the prefetched rows held in the same entry stayed stale until the TTL. A
+  prefetched record whose table cannot be told (a dangling edge) is never
+  cached (#743 via #746).
+- **`refresh_access_token()` gives the same hint on both session-read
+  failures after an accepted refresh**: when reading `$auth` raises and when
+  `$auth` is empty, the error ends with "The refresh token passed in is
+  revoked; sign in again." Before, the empty-`$auth` error had no hint. A new
+  integration test checks that SurrealDB 4.0.2 refuses the refresh token
+  passed in once the refresh has succeeded, which backs the wording (#743 via
+  #746).
+
+### Behaviour changes
+
+- A cancelled or failing `close()` now drops the live subscriptions; after
+  it, a new `connect()` on the same object starts with none (#743).
+- Notifications for a live query being killed stop as soon as `kill()` is
+  called, before its reply (#743).
+- Cached prefetching reads are invalidated by writes to their edge and target
+  tables: more cache misses, no stale related rows. `QueryCache.set()`'s
+  existing optional `generations=` keyword now also indexes the entry under
+  each table it names, so `QueryCache.stats()["tables"]` counts the edge and
+  target tables of a cached prefetching read too (review suggestion on #746).
+
+### Documentation
+
+- `docs/sdk.md`: the `close()` / `kill()` wording; `docs/orm.md`: what a
+  cached prefetching read is tied to (#746).
+- Release-note corrections: the "Resolved in 0.40.1" notes of `[0.39.2]`,
+  `[0.39.3]` and `[0.39.8]` also name the `v3` release that carries the same
+  fix (0.39.11 or 0.39.12), and the `[0.40.1]` intro links the `v3`
+  CHANGELOG, where the 0.39.11 – 0.39.13 entries live (#741 items 6-7). The
+  `[0.40.1]` known limitations closed here are marked resolved.
+
+### Tests
+
+- New `tests/test_issue_743_unit.py` (27 tests) and
+  `tests/test_issue_743_integration.py` (3 tests); 23 of the 27 unit tests
+  fail on the 0.40.1 sources (the other 4 are guards). No existing test
+  changed.
+- Unit suite: 7,381 passed on each of Python 3.12 – 3.15; integration:
+  1,117 passed, 1 skipped, 1 xpassed on SurrealDB 4.0.2 (the pin) and the
+  same on the 4.0.0 floor.
+
+### Known limitations
+
+- A user's rights revoked, or a token running out, between the import check
+  and the upload, or a large body the server refuses after reading its
+  start, can still surface as `DataImportError` with `code=None`
+  (documented in `docs/sdk.md`; unchanged from 0.40.1).
+- Under `protocol="json"`, the change-feed reader still counts each change of
+  a table whose name is escaped as its own unit (#671).
+- The 3.x-era workarounds (the `Subquery` `LET` prelude among them) are
+  still in place; their removal is #716 (0.40.3).
+- `tests/test_issue_725_unit.py` checks only `devops/docker-compose.yml`
+  against `.surrealdb-version`; the setup notebooks' image is checked against
+  a fixed `v4.0.2` and the version monitor does not rewrite it (#741 item 5).
+
+---
+
 ## [0.40.1] - 2026-12-19
 
 **Patch release — review follow-ups, two contributed fixes and the SurrealDB
@@ -19,7 +107,8 @@ docstring in `surreal_sdk/protocol/cbor.py`), #652 via #724
 a test-only change (#666 via #721). No public API is added
 (`QueryCache.set()` gains an optional `generations=` keyword, used internally
 by `QuerySet.exec()`) and no DDL changes. Floor unchanged (4.0). The same four
-fixes shipped on the 0.39.x line (`v3`) in 0.39.11 and 0.39.12.
+fixes shipped on the 0.39.x line (`v3`) in 0.39.11 and 0.39.12 (see the
+[`v3` CHANGELOG](https://github.com/EulogySnowfall/SurrealDB-ORM/blob/v3/CHANGELOG.md)).
 
 ### Fixed
 
@@ -170,19 +259,20 @@ fixes shipped on the 0.39.x line (`v3`) in 0.39.11 and 0.39.12.
 
 ### Known limitations
 
-- `close()` clears the live state only once its socket cleanup returns: a
+- ~~`close()` clears the live state only once its socket cleanup returns: a
   `close()` cancelled during that cleanup (for example under
   `asyncio.wait_for()`), or one whose cleanup raises, keeps the
-  subscriptions (review suggestion on #724).
-- `kill()` keeps the callback registered while the `kill` request is in
+  subscriptions (review suggestion on #724).~~ Resolved in 0.40.2 (#743).
+- ~~`kill()` keeps the callback registered while the `kill` request is in
   flight, so a notification arriving before the reply or the timeout still
   reaches it; the docstring's "no notification reaches the callback" holds
-  once `kill()` returns or raises (review suggestion on #724).
-- A cached entry also holds the prefetched rows of `prefetch_related()`, but
+  once `kill()` returns or raises (review suggestion on #724).~~ Resolved in
+  0.40.2 (#743): the callback is removed before the request.
+- ~~A cached entry also holds the prefetched rows of `prefetch_related()`, but
   only the main table's generation is captured and the entry is indexed
   under the main table only: a write to the prefetched table neither refuses
   an in-flight reply nor drops the entry. This predates 0.40.1 (review
-  suggestion on #723).
+  suggestion on #723).~~ Resolved in 0.40.2 (#743).
 - A user's rights revoked, or a token running out, between the import check
   and the upload, or a large body the server refuses after reading its
   start, can still surface as `DataImportError` with `code=None`
@@ -742,7 +832,7 @@ supported range 3.2.x – 3.3.x).
   gets `None` from `validate_token_local()` for its own tokens; before this
   release the method returned the id. `validate_token()` reads such a
   record id the same way when the protocol is JSON (review suggestion on
-  #676).~~ Resolved in 0.40.1 (#680 via #718): the table part is read back
+  #676).~~ Resolved in 0.40.1 (#680 via #718; 0.39.12 on `v3`): the table part is read back
   as SurrealQL reads it.
 
 ---
@@ -1116,22 +1206,24 @@ The SurrealDB pin is unchanged (tested against 3.3.5, supported range
   accepted the refresh, the error still reads `Token refresh failed: ...`,
   although the refresh token passed in has already been rotated and the new
   pair is dropped. Sign in again rather than retrying with the same refresh
-  token (review suggestion on #655).~~ Resolved in 0.40.1 (#664): the error
+  token (review suggestion on #655).~~ Resolved in 0.40.1 (#664; 0.39.11 on
+  `v3`): the error
   reads `Token refresh succeeded but the session record could not be read`.
 - The cache: ~~a `.cache()` read whose query was sent before a write and
   whose reply arrives after the entries were dropped still stores its result,
   which is then served until the TTL runs out (transactional or not)~~
-  (resolved in 0.40.1, #664). An HTTP commit cancelled after the server
+  (resolved in 0.40.1, #664; 0.39.11 on `v3`). An HTTP commit cancelled after the server
   applied the batch skips the drop at commit (review suggestion on #656).
 - ~~The `iter_jsonl()` / `export_jsonl()` docstring still lists a
   `.variables()` name starting with `_x_` under `ValueError`; `.variables()`
   now refuses any name starting with `_` first (review suggestion on
-  #653).~~ Resolved in 0.40.1 (#664).
+  #653).~~ Resolved in 0.40.1 (#664; 0.39.11 on `v3`).
 - ~~The sign-up warning suggests `signup_fields` for every field it names, but
   a read-only field (`Field(frozen=True)` or `readonly`) cannot be a sign-up
   field: `signup_fields` refuses it with `ValueError`. Give such a field a
   default or list it in `server_fields` (review suggestion on #658).~~
-  Resolved in 0.40.1 (#664): read-only fields get their own hint.
+  Resolved in 0.40.1 (#664; 0.39.11 on `v3`): read-only fields get their own
+  hint.
 - `examples/15_surrealdb3_features.ipynb` defines a USER model with a required
   `name` and no `signup_fields`, so its `define_access()` cell now emits the
   warning (#660).
@@ -1264,17 +1356,20 @@ SurrealDB pin is unchanged (tested against 3.3.5, supported range 3.2.x –
   registered under its previous id until the next socket drop, which may
   never come. Nothing reports it meanwhile: `conn.live_queries` does not list
   it, `stream.live_id` keeps the previous id and `on_reconnect` is not
-  called.~~ Resolved in 0.40.1 (#652): each failed re-creation is logged as a
+  called.~~ Resolved in 0.40.1 (#652; 0.39.11 on `v3`): each failed
+  re-creation is logged as a
   `WARNING`; the retry still waits for the next reconnect.
 - ~~`WebSocketConnection.kill()` removes the callback only after the `kill`
   request returns. If that request fails or times out while the server-side
   query survives, the callback keeps receiving notifications and
   `conn.live_queries` keeps listing the id (this predates 0.39.2).~~
-  Resolved in 0.40.1 (#652): the callback is removed even when the request
+  Resolved in 0.40.1 (#652; 0.39.11 on `v3`): the callback is removed even
+  when the request
   fails.
 - ~~`close()` keeps the registered live subscriptions. Reusing the same
   connection object after `close()` and `connect()` re-creates the
-  pre-close queries on the next reconnect.~~ Resolved in 0.40.1 (#652):
+  pre-close queries on the next reconnect.~~ Resolved in 0.40.1 (#652;
+  0.39.11 on `v3`):
   `close()` clears the live state.
 
 ### Documentation
