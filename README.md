@@ -44,6 +44,20 @@ security fixes only, until SurrealDB-ORM-lite covers 3.x. The `v2` line (Surreal
 
 ---
 
+## What's New in 0.40.4
+
+**Patch release — the main query's cache key** ([#756](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/756)).
+No new public API, pin (4.0.2) and floor (4.0) unchanged:
+
+- **Cache:** a `.cache()` read is keyed by the exact values bound in its main query, so two cached reads that differ
+  only by values that print alike (`"t:1"`, `RecordId("t", "1")` and `RecordId("t", 1)`, or `Decimal("1")` and
+  `"1"`) no longer share one entry and return each other's rows.
+- **Behaviour change:** reads whose bindings hold anything other than a plain `None`, `bool`, `int`, `float` or `str`
+  (a `RecordId`, `Decimal`, `datetime`, enum member, list, tuple or dict) get a new key once; the cache is in process
+  memory, so the first such read after the upgrade is a cache miss.
+
+See [CHANGELOG.md](CHANGELOG.md) for the known limitations.
+
 ## What's New in 0.40.3
 
 **Patch release — the `Prefetch` cache key** ([#751](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/751)).

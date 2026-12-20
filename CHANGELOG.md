@@ -6,6 +6,80 @@ and adheres to [SemVer](https://semver.org/) versioning.
 
 ---
 
+## [0.40.4] - 2026-12-20
+
+**Patch release — the main query's cache key.** One fix PR, #756 via #758
+(`surreal_orm/query_set.py` only). No public API is added and no DDL
+changes. Pin unchanged (4.0.2), floor unchanged (4.0). The same code is on
+`v3`; its port follows there (the `v3` port of the 0.40.3 `Prefetch` fix,
+#757, is merged on `v3` as #759 and ships with the next 0.39.x). The 3.x-era
+workarounds (#716) move to 0.40.5.
+
+### Fixed
+
+- **A `.cache()` read is keyed by the exact values bound in its main
+  query.** `QueryCache.make_key()` writes a value JSON cannot hold through
+  `str()`, so `"t:1"`, `RecordId("t", "1")` and `RecordId("t", 1)` (or
+  `Decimal("1")` and `"1"`) gave one key, and the second read was served the
+  rows of the first until the TTL ran out. `exec()` now passes each binding
+  through the same fingerprint as the `Prefetch` querysets (0.40.3, #751),
+  value by value, so the binding names stay sorted keys and `_pfp` / `_pfq`
+  are added as before. `QueryCache.make_key()` is unchanged. This resolves
+  the first `[0.40.3]` known limitation (#756 via #758).
+
+### Behaviour changes
+
+- The cache keys of `.cache()` reads whose bindings hold a value whose exact
+  type is not `None`, `bool`, `int`, `float` or `str` change once on
+  upgrade: a `RecordId`, `Decimal` or `datetime`, a `str` or `int` subclass
+  such as an enum member, and any list, tuple or dict (even one holding only
+  plain values). Reads whose bindings are only plain values keep their key.
+  The cache lives in process memory, so only a running process is affected:
+  after the upgrade, its first such read is a cache miss (#756).
+
+### Migration notes
+
+- None. No DDL, SurrealQL or public API change.
+
+### Documentation
+
+- Release-note corrections: the `[0.40.3]` known limitation on the main
+  query's bindings is marked resolved, and the #716 forecasts of `[0.40.1]`,
+  `[0.40.2]` and `[0.40.3]` name 0.40.5, the slot `docs/roadmap.md` now
+  gives it.
+
+### Tests
+
+- New `tests/test_issue_756_unit.py` (56 tests) and
+  `tests/test_issue_756_integration.py` (2 tests). With the fingerprint
+  replaced by the identity function (the 0.40.3 key), 11 of the 56 unit
+  tests fail (the values that print alike) and so do both integration tests;
+  the other unit tests check that the key stays the same where it should. No
+  existing test changed.
+- Unit suite: 7,461 passed on each of Python 3.12 – 3.15; integration:
+  1,122 passed, 1 skipped, 1 xpassed on SurrealDB 4.0.2 (the pin).
+
+### Known limitations
+
+- Two dicts holding the same items in a different order now get separate
+  entries (`make_key()`'s `sort_keys=True` used to merge them). The server
+  reads both as the same object, so this costs a cache miss and never
+  returns wrong rows; the `Prefetch` part of the key has done the same since
+  0.40.3 (review suggestion on #758).
+- A user's rights revoked, or a token running out, between the import check
+  and the upload, or a large body the server refuses after reading its
+  start, can still surface as `DataImportError` with `code=None`
+  (documented in `docs/sdk.md`; unchanged from 0.40.1).
+- Under `protocol="json"`, the change-feed reader still counts each change of
+  a table whose name is escaped as its own unit (#671).
+- The 3.x-era workarounds (the `Subquery` `LET` prelude among them) are
+  still in place; their removal is #716 (0.40.5).
+- `tests/test_issue_725_unit.py` checks only `devops/docker-compose.yml`
+  against `.surrealdb-version`; the setup notebooks' image is checked against
+  a fixed `v4.0.2` and the version monitor does not rewrite it (#741 item 5).
+
+---
+
 ## [0.40.3] - 2026-12-20
 
 **Patch release — the `Prefetch` cache key.** One fix PR, #751 via #754
@@ -61,7 +135,7 @@ on `v3`; its port follows there. The 3.x-era workarounds (#716) move to
   `filter(note=RecordId("t", "1")).cache()` (or `Decimal("1")` and `"1"`)
   share one entry while the server answers them differently. Keying them like
   the `Prefetch` variables changes every existing key, so it is left to a
-  follow-up (review suggestion on #754).
+  follow-up (review suggestion on #754; resolved in 0.40.4, #756).
 - A user's rights revoked, or a token running out, between the import check
   and the upload, or a large body the server refuses after reading its
   start, can still surface as `DataImportError` with `code=None`
@@ -69,7 +143,7 @@ on `v3`; its port follows there. The 3.x-era workarounds (#716) move to
 - Under `protocol="json"`, the change-feed reader still counts each change of
   a table whose name is escaped as its own unit (#671).
 - The 3.x-era workarounds (the `Subquery` `LET` prelude among them) are
-  still in place; their removal is #716 (0.40.4).
+  still in place; their removal is #716 (0.40.5).
 - `tests/test_issue_725_unit.py` checks only `devops/docker-compose.yml`
   against `.surrealdb-version`; the setup notebooks' image is checked against
   a fixed `v4.0.2` and the version monitor does not rewrite it (#741 item 5).
@@ -157,7 +231,7 @@ unchanged (4.0). The 3.x half of the same follow-ups is tracked on `v3` by
 - Under `protocol="json"`, the change-feed reader still counts each change of
   a table whose name is escaped as its own unit (#671).
 - The 3.x-era workarounds (the `Subquery` `LET` prelude among them) are
-  still in place; their removal is #716 (0.40.4).
+  still in place; their removal is #716 (0.40.5).
 - `tests/test_issue_725_unit.py` checks only `devops/docker-compose.yml`
   against `.surrealdb-version`; the setup notebooks' image is checked against
   a fixed `v4.0.2` and the version monitor does not rewrite it (#741 item 5).
@@ -352,7 +426,7 @@ fixes shipped on the 0.39.x line (`v3`) in 0.39.11 and 0.39.12 (see the
   `None` for a delimited table, the `[0.39.5]` open item); it could read the
   table through `_record_reference_table()` now.
 - The 3.x-era workarounds (the `Subquery` `LET` prelude among them) are
-  still in place; their removal is #716 (0.40.4).
+  still in place; their removal is #716 (0.40.5).
 
 ---
 
