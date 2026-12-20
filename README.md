@@ -43,6 +43,22 @@ from 0.39.0; 0.21.62 is its last release.
 
 ---
 
+## What's New in 0.39.13
+
+**Patch release — one `main` fix ported to the `v3` line**
+([#742](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/742), port of #689, contributed by `txltedxgod` on
+`main`). No new public API, SurrealDB pin unchanged (3.3.5):
+
+- **A `NamedTuple` is encoded as a CBOR array**, like a plain tuple: as a query parameter, in record content, nested in
+  a dict, a list or a tuple, and inside a `RecordId` id. It used to raise `TypeError` before any request when the
+  `NamedTuple` had required fields, and to send a different value (all its items in its first field) when the later
+  fields had defaults. Plain tuples, lists, sets and other `tuple` subclasses are unchanged; the caller's `RecordId` is
+  never modified.
+- With the inlined-dict half shipped in 0.39.10, 0.39.x now handles a `NamedTuple` at every wire boundary, as `main`
+  does.
+
+See [CHANGELOG.md](CHANGELOG.md) for the full notes and known limitations.
+
 ## What's New in 0.39.12
 
 **Patch release — two `main` fixes ported to the `v3` line**
@@ -97,7 +113,7 @@ API, SurrealDB pin unchanged (3.3.5):
   `NamedTuple` with required fields and to produce a different value when every field has a default. Plain tuples and
   lists are unchanged (contributed by `txltedxgod` in #696). Binding a `NamedTuple` through the CBOR encoder (query
   parameters, record content) still raises `TypeError` on 0.39.x
-  ([#661](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/661), fixed on `main`).
+  ([#661](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/661), fixed on `main`); ported in 0.39.13.
 - **Dev-only:** the lock file resolves `tornado` 6.6.1 (GHSA-5cjw-f85j-cv6r); not a runtime dependency.
 
 See [CHANGELOG.md](CHANGELOG.md) for the full notes.
