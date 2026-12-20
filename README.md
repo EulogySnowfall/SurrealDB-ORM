@@ -43,6 +43,25 @@ from 0.39.0; 0.21.62 is its last release.
 
 ---
 
+## What's New in 0.39.14
+
+**Patch release — the 0.39.11 review follow-ups on the `v3` line**
+([#736](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/736), the 3.x counterpart of `main`'s 0.40.2). No new
+public API, SurrealDB pin unchanged (3.3.5):
+
+- **Live queries (`WebSocketConnection`):** `close()` drops the live subscriptions even when it is cancelled during its
+  socket cleanup (for example under `asyncio.wait_for()`) or the cleanup raises, so a later `connect()` and a drop no
+  longer re-create them; `kill()` removes the callback before sending its request, so a notification arriving while
+  the request is in flight is no longer dispatched (`LiveQuery.unsubscribe()` and `LiveSelectStream.stop()` too).
+- **Cache:** a `.cache()` read with `prefetch_related()` is also dropped by a write to the prefetched edge and target
+  tables, before or while it runs; it used to keep the prefetched rows until the TTL. A read with a dangling edge is
+  returned but no longer stored.
+- **Auth:** both session-read failures of `refresh_access_token()` after an accepted refresh end with the same hint
+  ("may already be revoked; sign in again").
+- **Behaviour change:** more cache misses for prefetching reads, and the two refresh error messages changed text.
+
+See [CHANGELOG.md](CHANGELOG.md) for the full notes and known limitations.
+
 ## What's New in 0.39.13
 
 **Patch release — one `main` fix ported to the `v3` line**

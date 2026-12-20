@@ -1,6 +1,6 @@
 # SurrealDB-ORM - Development Context
 
-> Context document for Claude AI - Last updated: December 2026 (0.39.13)
+> Context document for Claude AI - Last updated: December 2026 (0.39.14)
 
 ## Project Vision
 
@@ -10,7 +10,7 @@
 
 ---
 
-## Current Version: 0.39.13 (Beta) — SurrealDB 3.2.x – 3.3.x (tested 3.3.5)
+## Current Version: 0.39.14 (Beta) — SurrealDB 3.2.x – 3.3.x (tested 3.3.5)
 
 ### Branch Strategy
 
@@ -25,6 +25,39 @@ cut from `main` at 0.39.9 and releases every 0.39.x from 0.39.10; `main`
 released 0.40.0 (SurrealDB 4.x) on 2026-12-16 and publishes 0.40.0 and later
 only.
 
+### What's New in 0.39.14
+
+The 0.39.11 review follow-ups: #736 via #750 (`surreal_sdk/connection/websocket.py`,
+`surreal_orm/cache.py`, `query_set.py`, `auth/mixins.py`, `docs/orm.md`), the
+3.x counterpart of `main`'s #746 (0.40.2). Pin unchanged (3.3.5). `v2`: not
+needed, the line ended at 0.21.62.
+
+- **`close()` clears the live state in a `finally`** after `await
+  self._cleanup()`: a cancelled or raising cleanup no longer keeps
+  `_live_subscriptions`, `_live_callbacks`, `_live_id_aliases` and
+  `_held_notifications`; still after the cleanup, so a `live()` resuming
+  during it is dropped too. `kill()` pops the callback right after
+  `_unregister_live_subscription()`, before the RPC.
+- **Prefetched tables in a cached read.** `_execute_prefetch()` returns the
+  tables it read (edge tables, and the table of each related record: a
+  `RecordId` under CBOR, a `table:id` string under JSON), or `None` when one
+  row names no table (dangling edge, unreadable id): then `exec()` returns
+  the rows without storing them. `exec()` reads the generation clock before
+  the main query; `QueryCache._capture_generations_since(clock, *tables)`
+  gives generations that `set()` refuses if a table moved since. `set()`
+  indexes the entry under every table in `generations=`; `_remove_key()`
+  leaves every bucket and `_drop_bucket()` goes through it.
+- **Refresh hint:** `_REFRESH_LOST_HINT` ("may already be revoked; sign in
+  again") ends both session-read failures. `main` says "is revoked", backed
+  by a 4.0.2 integration test; no 3.x test checks it yet (review suggestion
+  on #750).
+- Release-doc corrections carried here (#747): the 0.39.3 `NamedTuple`
+  "Filed" sentence and the 0.39.13 "identical to `main`'s" wording in this
+  file; the `[0.39.11]` `close()` / `kill()` known limitations and their
+  pointers in `[0.39.12]` / `[0.39.13]` marked resolved.
+- **Open:** `_record_table()` escaped tables under JSON (#738 suggestion);
+  a record id holding a `NamedTuple` is always copied (#722).
+
 ### What's New in 0.39.13
 
 One port of a `main` fix contributed by `txltedxgod`: #742 via #744 (port of
@@ -37,8 +70,8 @@ One port of a `main` fix contributed by `txltedxgod`: #742 via #744 (port of
   instead of `type(value)(converted)`, which passed the whole list as the
   first field: `TypeError` with required fields, a different value when the
   later fields have defaults. Same bytes as the equivalent plain tuple;
-  plain tuples and other `tuple` subclasses are unchanged. The port is
-  byte-for-byte #689's code and tests, with `v3`'s own `encode()` docstring.
+  plain tuples and other `tuple` subclasses are unchanged. The port makes
+  the three files identical to `main`'s (#689's code and tests).
 - `v3` now matches `main` at every wire boundary for a `NamedTuple`
   (#705 in 0.39.10 covered the inlined-dict path).
 - Release-doc corrections carried here: the `NamedTuple` known limitations of
@@ -48,7 +81,7 @@ One port of a `main` fix contributed by `txltedxgod`: #742 via #744 (port of
   `all(new is old ...)` check, so a record id holding a `NamedTuple` is
   always copied (same bytes; review suggestion on #689, tracked for `main`
   in #722); `_record_table()` escaped tables (#738 suggestion); the
-  `close()` / `kill()` items of 0.39.11 (#736).
+  `close()` / `kill()` items of 0.39.11 (#736; resolved in 0.39.14, #750).
 
 ### What's New in 0.39.12
 
@@ -79,7 +112,8 @@ unchanged (3.3.5). `v2`: not needed, the line ended at 0.21.62.
   known limitations marked resolved for #733 / #734.
 - **Open:** `_record_table()` in the change-feed reader could read escaped
   tables through `_record_reference_table()` (review suggestion on #738);
-  the `close()` / `kill()` items of 0.39.11 (#736); #689 (`NamedTuple` in
+  the `close()` / `kill()` items of 0.39.11 (#736; resolved in 0.39.14,
+  #750); #689 (`NamedTuple` in
   the CBOR encoder) is still `main` only (ported in 0.39.13, #742).
 
 ### What's New in 0.39.11
@@ -115,7 +149,7 @@ Two ports of `main` review follow-ups: #728 via #731 (port of #724;
   limitations marked resolved; README / `SECURITY.md` list `main` on 4.x.
 - **Open:** a cancelled or failing `_cleanup()` in `close()` keeps the live
   state, and `kill()` keeps the callback while its request is in flight
-  (review suggestions on #724). Not on 0.39.x yet: #718 (port #733), #719
+  (review suggestions on #724; resolved in 0.39.14, #750). Not on 0.39.x yet: #718 (port #733), #719
   (port #734), #689 (`NamedTuple` in the CBOR encoder). #733 and #734
   shipped in 0.39.12, #689 in 0.39.13 (#742).
 
@@ -384,7 +418,8 @@ and #612 via #659 (`surreal_sdk/protocol/cbor.py`). Pin unchanged (3.3.5).
   first (#653); the sign-up warning's `signup_fields` hint is a dead end for
   a read-only field (#658); the `encode()` docstring does not say a `date`
   dict key keeps tag 1004 (#659). Filed: notebook 15's USER model now warns
-  (#660), a `NamedTuple` value fails with `TypeError` (#661).
+  (#660), a `NamedTuple` value fails with `TypeError` (#661; ported in
+  0.39.13, #742).
 - Release-docs correction carried here: `[0.34.17]` "unique identifier"
   sentence (#357 item 4).
 
