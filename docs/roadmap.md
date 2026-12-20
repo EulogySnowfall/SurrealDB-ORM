@@ -1,6 +1,6 @@
 # SurrealDB-ORM Roadmap
 
-> Planning document for future ORM features - Last updated: December 2026 (0.40.2)
+> Planning document for future ORM features - Last updated: December 2026 (0.40.3)
 
 ---
 
@@ -1728,7 +1728,8 @@ await User.objects().bulk_upsert(
 | 0.40.0  | SurrealDB 4.x (floor 4.0, migration only) (Done) | [#581](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/581) |
 | 0.40.1  | Review follow-ups, import and auth fixes, pin 4.0.2 (patch) (Done) | [#664](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/664), [#652](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/652) |
 | 0.40.2  | 0.40.1 review follow-ups: live `close()`/`kill()`, prefetched cache tables (patch) (Done) | [#743](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/743) |
-| 0.40.3  | Drop 3.x-era workarounds (patch, no API change) | [#716](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/716) |
+| 0.40.3  | Cache key of a cached read with `Prefetch` querysets (patch) (Done) | [#751](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/751) |
+| 0.40.4  | Drop 3.x-era workarounds (patch, no API change) | [#716](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/716) |
 | 0.41.0  | Schema evolution on 4.x                      | [#591](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/591) |
 | 0.42.0  | Transactions & named types                   | [#593](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/593) |
 | 0.43.0  | Embedded engine                              | [#594](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/594) |
@@ -1767,7 +1768,7 @@ sections ([#590](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/590), [#
 | `QuerySet.last()` (`ORDER BY id DESC`) | with #592 | [#592](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/592) checklist |
 | `RelationQuerySet.first()` / `RelationManager.first()` ordered by `id` with `LIMIT 1` | with #592 | [#592](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/592) checklist |
 | Files on 4.x: bucket level `ON NAMESPACE` / `ROOT`, `iter_files(delimiter=)`, presigned URLs, HTTP `/bucket` routes | 0.46.0 | [#715](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/715) |
-| Drop 3.x-era workarounds (`Subquery` `LET` prelude, 3.2 test branches, `_render_element_types()` simplification) | 0.40.3 | [#716](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/716) |
+| Drop 3.x-era workarounds (`Subquery` `LET` prelude, 3.2 test branches, `_render_element_types()` simplification) | 0.40.4 | [#716](https://github.com/EulogySnowfall/SurrealDB-ORM/issues/716) |
 | Remove `FilesNotEnabledError` (3.x only) | a future major release | not planned yet |
 
 SurrealML inference, planned for 0.37.0, is not shipped: it cannot be used on the official SurrealDB 3.x

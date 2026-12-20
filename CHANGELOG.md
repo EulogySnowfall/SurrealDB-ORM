@@ -6,6 +6,76 @@ and adheres to [SemVer](https://semver.org/) versioning.
 
 ---
 
+## [0.40.3] - 2026-12-20
+
+**Patch release — the `Prefetch` cache key.** One fix PR, #751 via #754
+(`surreal_orm/query_set.py`; `docs/orm.md`). No public API is added and no
+DDL changes. Pin unchanged (4.0.2), floor unchanged (4.0). The same code is
+on `v3`; its port follows there. The 3.x-era workarounds (#716) move to
+0.40.4.
+
+### Fixed
+
+- **A `.cache()` read with `prefetch_related()` is keyed by its `Prefetch`
+  querysets too**: their rendered filters, `.variables()` values, ordering,
+  limit and offset. Before, the prefetch part of the key held only
+  `relation_name:to_attr`, so two cached reads that differed only by a
+  `Prefetch(..., queryset=...)` (another filter, another declared variable
+  value) shared one entry, and the second was served the related records of
+  the first until the TTL ran out. The prefetch query and the key now render
+  the queryset's condition and variables through one private helper
+  (`QuerySet._prefetch_filter()`), so the key covers what the prefetch query
+  sends; those variables are keyed with their type, so values that print
+  alike (`"t:1"`, `RecordId("t", "1")`, `RecordId("t", 1)`, `Decimal("1")`
+  and `"1"`) get separate entries (#751 via #754).
+
+### Behaviour changes
+
+- None for a plain string prefetch or a `Prefetch` without a queryset: their
+  cache key is unchanged. Reads with a `Prefetch` queryset get new keys, so
+  entries cached before the upgrade are simply not reused (#751).
+
+### Documentation
+
+- `docs/orm.md`: a cached prefetching read is keyed by its prefetches too
+  (#754).
+- Release-note corrections: the `[0.40.1]` known limitation on the 3.x-era
+  workarounds named 0.40.2 for #716; it now names the slot `docs/roadmap.md`
+  gives it (0.40.4, after this release), as does the `[0.40.2]` one. The root
+  `CLAUDE.md` "What's New in 0.39.3" marks the `NamedTuple` `TypeError` (#661)
+  resolved in 0.40.0 (#689) (#749).
+
+### Tests
+
+- New `tests/test_issue_751_unit.py` (24 tests) and
+  `tests/test_issue_751_integration.py` (3 tests); 22 of the 27 fail on the
+  0.40.2 sources (the other 5 check that the key stays the same where it
+  should). No existing test changed.
+- Unit suite: 7,405 passed on each of Python 3.12 – 3.15; integration:
+  1,120 passed, 1 skipped, 1 xpassed on SurrealDB 4.0.2 (the pin).
+
+### Known limitations
+
+- The main query's own bound values are still keyed through `str()`: on a
+  field that is not a foreign key, `filter(note="t:1").cache()` and
+  `filter(note=RecordId("t", "1")).cache()` (or `Decimal("1")` and `"1"`)
+  share one entry while the server answers them differently. Keying them like
+  the `Prefetch` variables changes every existing key, so it is left to a
+  follow-up (review suggestion on #754).
+- A user's rights revoked, or a token running out, between the import check
+  and the upload, or a large body the server refuses after reading its
+  start, can still surface as `DataImportError` with `code=None`
+  (documented in `docs/sdk.md`; unchanged from 0.40.1).
+- Under `protocol="json"`, the change-feed reader still counts each change of
+  a table whose name is escaped as its own unit (#671).
+- The 3.x-era workarounds (the `Subquery` `LET` prelude among them) are
+  still in place; their removal is #716 (0.40.4).
+- `tests/test_issue_725_unit.py` checks only `devops/docker-compose.yml`
+  against `.surrealdb-version`; the setup notebooks' image is checked against
+  a fixed `v4.0.2` and the version monitor does not rewrite it (#741 item 5).
+
+---
+
 ## [0.40.2] - 2026-12-19
 
 **Patch release — the 0.40.1 review follow-ups.** One fix PR, #743 via #746
@@ -87,7 +157,7 @@ unchanged (4.0). The 3.x half of the same follow-ups is tracked on `v3` by
 - Under `protocol="json"`, the change-feed reader still counts each change of
   a table whose name is escaped as its own unit (#671).
 - The 3.x-era workarounds (the `Subquery` `LET` prelude among them) are
-  still in place; their removal is #716 (0.40.3).
+  still in place; their removal is #716 (0.40.4).
 - `tests/test_issue_725_unit.py` checks only `devops/docker-compose.yml`
   against `.surrealdb-version`; the setup notebooks' image is checked against
   a fixed `v4.0.2` and the version monitor does not rewrite it (#741 item 5).
@@ -282,7 +352,7 @@ fixes shipped on the 0.39.x line (`v3`) in 0.39.11 and 0.39.12 (see the
   `None` for a delimited table, the `[0.39.5]` open item); it could read the
   table through `_record_reference_table()` now.
 - The 3.x-era workarounds (the `Subquery` `LET` prelude among them) are
-  still in place; their removal is #716 (0.40.2).
+  still in place; their removal is #716 (0.40.4).
 
 ---
 

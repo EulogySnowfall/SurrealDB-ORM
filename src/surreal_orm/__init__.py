@@ -227,4 +227,4 @@ __all__ = [
     "retry_on_conflict",
 ]
 
-__version__ = "0.40.2"
+__version__ = "0.40.3"
